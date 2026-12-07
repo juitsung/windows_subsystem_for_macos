@@ -14,6 +14,7 @@
 #   WSM_VM_CPUS     vCPU 數（預設 4；1..host 邏輯核心數）
 #   WSM_VM_MEM_MIB  記憶體 MiB（預設 6144；4096..host 記憶體的 75%）
 #   WSM_VM_DISK_GIB 系統碟大小 GiB（預設 80；64..512，僅 create 使用）
+#   WSM_VM_DISPLAY  cocoa（預設，開視窗）或 none（無畫面）
 #
 # PoC 的裝置選擇（不需要額外驅動光碟即可安裝）：
 #   - 磁碟：q35 內建 AHCI（SATA）     → Windows 內建驅動；Phase 1 改 virtio-blk + virtio-win
@@ -32,6 +33,7 @@ readonly VM_NAME="${WSM_VM_NAME:-win11}"
 readonly VM_CPUS="${WSM_VM_CPUS:-4}"
 readonly VM_MEM_MIB="${WSM_VM_MEM_MIB:-6144}"
 readonly VM_DISK_GIB="${WSM_VM_DISK_GIB:-80}"
+readonly VM_DISPLAY="${WSM_VM_DISPLAY:-cocoa}"
 readonly VM_DIR="${WSM_HOME}/vms/${VM_NAME}"
 readonly DISK="${VM_DIR}/disk.qcow2"
 readonly VARS="${VM_DIR}/OVMF_VARS.fd"
@@ -147,9 +149,18 @@ cmd_start() {
   trap cleanup EXIT INT TERM
   start_swtpm
 
+  # 顯示模式：cocoa（預設，視窗）或 none（無畫面，供自動化驗證／headless）
+  local display_args
+  case "${VM_DISPLAY}" in
+    cocoa) display_args=(-display cocoa,show-cursor=on) ;;
+    none)  display_args=(-display none) ;;
+    *) die "WSM_VM_DISPLAY 不合法：${VM_DISPLAY}（可用：cocoa / none）" ;;
+  esac
+
   # QEMU 參數以陣列組成，不經 shell 字串拼接
   local args=(
-    -name "${VM_NAME},process=wsm-${VM_NAME}"
+    # 注意：-name 的 process= 子選項依賴 Linux prctl，macOS 不支援，故不使用
+    -name "${VM_NAME}"
     -machine q35,accel=hvf
     -cpu host
     -smp "${VM_CPUS}"
@@ -173,7 +184,7 @@ cmd_start() {
     -device usb-kbd,bus=xhci.0
     # 顯示
     -vga std
-    -display cocoa,show-cursor=on
+    "${display_args[@]}"
     -rtc base=localtime,clock=host
     # 管理介面：QMP/HMP 監控 socket（之後的 control plane 用）
     -monitor "unix:${MONITOR_SOCK},server,nowait"
