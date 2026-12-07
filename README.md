@@ -29,6 +29,8 @@ tests/d3d11/run.sh               # D3D11 圖形能力測試（會開視窗）
 tests/d3d11/run-features.sh      # D3D11 功能測試套件（15 項，離屏；預設 11.0-dxmt）
 WSM_WINE_VERSION=11.0-dxmt WSM_D3D11_RENDERERS=default tests/d3d11/run.sh
 WSM_PREFIX=mygame bin/wsm-wine 'C:\path\game.exe'
+scripts/install-steam.sh         # 安裝 Windows 版 Steam（prefix: steam，runtime: 11.0-dxmt）
+bin/wsm-steam                    # 啟動 Steam
 ```
 
 詳見 [docs/INSTALL.md](docs/INSTALL.md)。

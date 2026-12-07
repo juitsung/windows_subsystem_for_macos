@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# =============================================================================
+# SPDX-License-Identifier: GPL-2.0-or-later
+# wsm-steam — 在 WSM Game Runtime 啟動 Windows 版 Steam
+#
+# 用法：
+#   bin/wsm-steam                     # 開啟 Steam
+#   bin/wsm-steam -applaunch <AppID>  # 其餘參數原樣傳給 steam.exe
+#   bin/wsm-steam --stop              # 結束這個 prefix 內所有 Wine 程序
+#
+# 環境變數：WSM_STEAM_PREFIX（預設 steam）、WSM_WINE_VERSION（預設 11.0-dxmt）
+#
+# 為何固定加 -no-cef-sandbox（2026-12-07 實測，Wine 11.0 + Steam build 1794536281）：
+#   Steam 介面是 CEF（Chromium）。預設模式下 steamwebhelper 從未啟動 renderer 子程序，
+#   沒有錯誤訊息、視窗也不出現；推測是 Chromium 沙箱依賴的 Windows 安全機制
+#   （restricted token / job object）在 Wine 中不完整（待確認）。關閉沙箱後 UI 正常建立。
+#   代價：網頁內容少一層隔離；Wine 本身也不提供 Windows 等級的程序隔離。
+# =============================================================================
+set -euo pipefail
+
+readonly ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly WSM_HOME="${WSM_HOME:-${HOME}/.wsm}"
+readonly PREFIX_NAME="${WSM_STEAM_PREFIX:-steam}"
+readonly WINE_VERSION="${WSM_WINE_VERSION:-11.0-dxmt}"
+
+die() { printf 'wsm-steam: %s\n' "$*" >&2; exit 1; }
+
+[[ "${PREFIX_NAME}" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "WSM_STEAM_PREFIX 不合法：${PREFIX_NAME}"
+[[ "${WINE_VERSION}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]{1,16})?$ ]] || die "WSM_WINE_VERSION 不合法：${WINE_VERSION}"
+
+# --stop：只結束這個 prefix 的 wineserver（連帶其所有 Windows 程序），不影響其他 prefix
+if [[ "${1:-}" == "--stop" ]]; then
+  WINEPREFIX="${WSM_HOME}/prefixes/${PREFIX_NAME}" \
+    "${WSM_HOME}/runtimes/wine-${WINE_VERSION}/bin/wineserver" -k 2>/dev/null || true
+  exit 0
+fi
+
+[[ -f "${WSM_HOME}/prefixes/${PREFIX_NAME}/drive_c/Program Files (x86)/Steam/Steam.exe" ]] \
+  || die "尚未安裝 Steam，請先執行 scripts/install-steam.sh"
+
+export WSM_PREFIX="${PREFIX_NAME}" WSM_WINE_VERSION="${WINE_VERSION}"
+export WINEDEBUG="${WINEDEBUG:--all}"
+exec "${ROOT}/bin/wsm-wine" 'C:\Program Files (x86)\Steam\steam.exe' -no-cef-sandbox "$@"

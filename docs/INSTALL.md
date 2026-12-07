@@ -139,6 +139,22 @@ WSM_PREFIX=mygame bin/wsm-wine 'C:\path\game.exe'  # 執行 Windows 程式
 
 已驗證項目（2026-12-07，Wine 11.0）：wineboot 無人值守完成、64-bit 與 32-bit（WoW64）cmd.exe、FreeType、GnuTLS 載入正常。D3D11 圖形能力的測試結果見 [GRAPHICS.md](GRAPHICS.md)。
 
+### 3.2.1 Windows 版 Steam
+
+```bash
+scripts/install-steam.sh        # 下載 SteamSetup.exe → 檢查簽署者是 Valve Corp. → NSIS 靜默安裝
+bin/wsm-steam                   # 啟動；第一次會自我更新（32 位元與 64 位元套件約 500 MB）並重新啟動數次
+bin/wsm-steam -applaunch <AppID>  # 直接啟動遊戲
+bin/wsm-steam --stop            # 結束 steam prefix 內所有 Wine 程序
+```
+
+- 預設 prefix 為 `steam`，runtime 為 `11.0-dxmt`（D3D11 遊戲需要 DXMT）。可用 `WSM_STEAM_PREFIX`、`WSM_WINE_VERSION` 覆寫。
+- **一定要加 `-no-cef-sandbox`**（`bin/wsm-steam` 會自動加上）：沒加時，steamwebhelper 不會啟動 renderer 程序，也不會有錯誤訊息，畫面上什麼都不出現。加上後介面正常建立。推測是 Chromium 沙箱需要的 Windows 安全機制在 Wine 中不完整（待確認）。
+- SteamSetup.exe 由 Valve 隨時更新，無法鎖定 SHA-256。腳本改為檢查 PE 內嵌的 Authenticode 憑證鏈是否包含 `O=Valve Corp.`。這只是身分檢查，**沒有驗證簽章雜湊**（待確認）。
+- 帳號登入由使用者在 Steam 視窗自行操作，腳本不經手任何帳號密碼。
+- 實測（2026-12-07）：Steam client build 1794536281，自我更新完成。`steamui_html.txt` 顯示主視窗已建立（`BrowserReady`）。登入與遊戲下載待使用者驗證。
+- 移除：`bin/wsm-steam --stop && rm -rf ~/.wsm/prefixes/steam ~/.wsm/cache/steam`
+
 ### 3.3 VM Runtime：Windows 11（Phase 0 PoC）
 
 > **⏸ 2026-12-07 暫停**：TPM 問題繞過後，Windows 11（build 26300）安裝程式在複製檔案階段藍屏，錯誤碼 `KMODE_EXCEPTION_NOT_HANDLED (0x1E)`，接著不斷退回 UEFI 畫面。推測原因是 `-cpu host` 暴露了 HVF 無法完整虛擬化的 CPU 功能（待確認）。專案改為集中發展 Game Runtime（Wine + DXMT），測試用的 VM 已刪除。腳本保留，供日後恢復。
