@@ -22,6 +22,10 @@
 #   swap chain（ANGLE: "SwapChain11::reset ... HRESULT 0x80004005" → EGL_BAD_ALLOC），
 #   Steam 視窗全黑。改用軟體繪製後正常。只影響 Steam 介面，遊戲仍走 DXMT。
 #   WSM_STEAM_CEF_GPU=1 可恢復 GPU 繪製（供日後 DXMT 修正後驗證）。
+#
+# webhelper wrapper（tools/steamwebhelper-wrapper，2026-12-07）：
+#   即使軟體繪製，視窗仍全黑——Chromium 的 compositor 在獨立 GPU 程序，跨程序繪製到
+#   瀏覽器主程序的視窗，winemac 不支援。wrapper 讓主程序以 --in-process-gpu 啟動。
 # =============================================================================
 set -euo pipefail
 
@@ -45,8 +49,17 @@ fi
 [[ -f "${WSM_HOME}/prefixes/${PREFIX_NAME}/drive_c/Program Files (x86)/Steam/Steam.exe" ]] \
   || die "尚未安裝 Steam，請先執行 scripts/install-steam.sh"
 
+# Steam 更新可能把 steamwebhelper.exe 換回原檔（失去 --in-process-gpu → 視窗全黑）；
+# 每次啟動前確認 wrapper 仍在，必要時重新安裝。
+helper_dir="${WSM_HOME}/prefixes/${PREFIX_NAME}/drive_c/Program Files (x86)/Steam/bin/cef/cef.win64"
+if [[ -f "${helper_dir}/steamwebhelper.exe" ]]; then
+  WSM_STEAM_PREFIX="${PREFIX_NAME}" WSM_WINE_VERSION="${WINE_VERSION}" \
+    "${ROOT}/scripts/install-steam.sh" --wrapper >&2 || die "webhelper wrapper 安裝失敗"
+fi
+
 export WSM_PREFIX="${PREFIX_NAME}" WSM_WINE_VERSION="${WINE_VERSION}"
 export WINEDEBUG="${WINEDEBUG:--all}"
-steam_args=(-no-cef-sandbox)
+# -noverifyfiles：避免 bootstrapper 因檔案大小不符，把 wrapper 換回 Valve 原檔
+steam_args=(-no-cef-sandbox -noverifyfiles)
 [[ "${WSM_STEAM_CEF_GPU:-0}" == "1" ]] || steam_args+=(-cef-disable-gpu)
 exec "${ROOT}/bin/wsm-wine" 'C:\Program Files (x86)\Steam\steam.exe' "${steam_args[@]}" "$@"

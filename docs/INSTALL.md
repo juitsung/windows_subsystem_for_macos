@@ -154,7 +154,21 @@ bin/wsm-steam --stop            # 結束 steam prefix 內所有 Wine 程序
   - 待調查：DXMT 在什麼情況下會建立 swap chain 失敗（推測與 CEF 的子視窗或 flip-model swap chain 有關）。遊戲如果也用類似的視窗結構，可能遇到同樣的問題。
 - SteamSetup.exe 由 Valve 隨時更新，無法鎖定 SHA-256。腳本改為檢查 PE 內嵌的 Authenticode 憑證鏈是否包含 `O=Valve Corp.`。這只是身分檢查，**沒有驗證簽章雜湊**（待確認）。
 - 帳號登入由使用者在 Steam 視窗自行操作，腳本不經手任何帳號密碼。
-- 實測（2026-12-07）：Steam client build 1794536281，自我更新完成。`steamui_html.txt` 顯示主視窗已建立（`BrowserReady`）。登入與遊戲下載待使用者驗證。
+- **webhelper wrapper**（`tools/steamwebhelper-wrapper/wrapper.c`，由 `install-steam.sh` 安裝，`bin/wsm-steam` 每次啟動前檢查）：Chromium 預設把 compositor 放在獨立的 GPU 程序，跨程序繪製到主程序的視窗，winemac 不支援這種方式，所以就算改用軟體繪製，視窗仍然全黑。wrapper 會讓主程序以 `--in-process-gpu` 啟動。原本的 helper 改名為 `steamwebhelper_real.exe`；為了避免 bootstrapper 把它換回原檔，Steam 以 `-noverifyfiles` 啟動。
+- 實測（2026-12-07，Steam client build 1794536281）：自我更新完成，登入視窗**可以正常顯示**（需要 wrapper）。
+
+**⏸ 已知問題：無法登入（一直轉圈）— 2026-12-07 暫停調查**
+
+- 現象：從第一次啟動開始，`connection_log.txt` 每秒約 10 次 `EConnect called - scheduling connection for 50ms from now`，但**從未連上 CM（登入伺服器）**，也沒有出現 `Logged On`。
+- 已排除：
+  - 在同一個 prefix 中，DNS 與 HTTPS（WinHTTP／Schannel）都正常，`ISteamDirectory/GetCMListForConnect` 會回傳 CM 清單。
+  - `-websocket`、`-udpforce`、`-tcp` 都無效。
+  - Wine 的 winsock 追蹤顯示 steam.exe 完全沒有嘗試連線到 CM，只維持一條連到 Fastly CDN（199.232.x.x:443）的連線。
+  - crypt／secur32 追蹤沒有看到憑證錯誤。
+- 待嘗試：
+  1. 改用 **Wine 11.8 開發版**。成功案例 [ramiabih/play-windows-steam-on-mac](https://github.com/ramiabih/play-windows-steam-on-mac) 使用 11.8，我們使用 11.0 穩定版。
+  2. 該專案的其他設定：`-cef-single-process`、`bcrypt=b;ncrypt=b`、`steam_dev.cfg`（關閉 HTTP2 下載器）、把 Mac 根憑證匯入 Wine。
+- 次要：hCaptcha（建立帳號頁）在軟體 GL（SwiftShader）下會出現 WebGL `fail_if_major_perf_caveat` 錯誤。
 - 移除：`bin/wsm-steam --stop && rm -rf ~/.wsm/prefixes/steam ~/.wsm/cache/steam`
 
 ### 3.3 VM Runtime：Windows 11（Phase 0 PoC）

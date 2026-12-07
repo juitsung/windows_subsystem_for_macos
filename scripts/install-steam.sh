@@ -4,8 +4,9 @@
 # install-steam.sh — 在 WSM Game Runtime（Wine + DXMT）安裝 Windows 版 Steam
 #
 # 用法：
-#   scripts/install-steam.sh           # 下載 SteamSetup.exe → 檢查簽署者 → 靜默安裝
-#   bin/wsm-steam                       # 啟動（第一次會自我更新約 500 MB）
+#   scripts/install-steam.sh            # 下載 → 檢查簽署者 → 靜默安裝 → 首次更新 → 安裝 webhelper wrapper
+#   scripts/install-steam.sh --wrapper  # 只（重新）安裝 webhelper wrapper（Steam 更新覆蓋後使用）
+#   bin/wsm-steam                       # 啟動
 #
 # 環境變數：
 #   WSM_STEAM_PREFIX   Wine prefix 名稱（預設 steam）
@@ -28,6 +29,10 @@ readonly SETUP="${CACHE_DIR}/SteamSetup.exe"
 readonly SETUP_URL="https://cdn.cloudflare.steamstatic.com/client/installer/SteamSetup.exe"
 readonly STEAM_EXE_UNIX="${WSM_HOME}/prefixes/${PREFIX_NAME}/drive_c/Program Files (x86)/Steam/Steam.exe"
 readonly INSTALL_TIMEOUT=300
+readonly FIRST_UPDATE_TIMEOUT=900
+readonly HELPER_DIR="${WSM_HOME}/prefixes/${PREFIX_NAME}/drive_c/Program Files (x86)/Steam/bin/cef/cef.win64"
+readonly WRAPPER_SRC="${ROOT}/tools/steamwebhelper-wrapper/wrapper.c"
+readonly WRAPPER_EXE="${CACHE_DIR}/steamwebhelper-wrapper.exe"
 
 log()  { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[ OK ]\033[0m %s\n' "$*"; }
@@ -36,6 +41,45 @@ die()  { printf '\033[1;31m[FAIL]\033[0m %s\n' "$*" >&2; exit 1; }
 [[ "${PREFIX_NAME}" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "WSM_STEAM_PREFIX 不合法：${PREFIX_NAME}"
 [[ -x "${WSM_HOME}/runtimes/wine-${WINE_VERSION}/bin/wine" ]] \
   || die "找不到 runtime wine-${WINE_VERSION}（先執行 scripts/build-wine.sh 與 scripts/install-dxmt.sh）"
+
+# ---- webhelper wrapper（見 tools/steamwebhelper-wrapper/wrapper.c）-------------
+# 判斷檔案是否為本專案的 wrapper：wrapper 內含 UTF-16 字串 "steamwebhelper_real.exe"。
+# 不用 cmp 比對，避免 wrapper 重新編譯後，把舊 wrapper 誤當成 Valve 原檔改名成 _real。
+is_wrapper() {
+  [[ -f "$1" ]] && python3 -I -c 'import sys; sys.exit(0 if "steamwebhelper_real.exe".encode("utf-16-le") in open(sys.argv[1],"rb").read() else 1)' "$1"
+}
+
+build_wrapper() {
+  [[ -f "${WRAPPER_EXE}" && "${WRAPPER_EXE}" -nt "${WRAPPER_SRC}" ]] && return 0
+  log "編譯 steamwebhelper wrapper"
+  mkdir -p "${CACHE_DIR}"
+  PATH="$(brew --prefix lld)/bin:$(brew --prefix llvm)/bin:${PATH}" \
+    "${WSM_HOME}/runtimes/wine-${WINE_VERSION}/bin/winegcc" -b x86_64-windows -mwindows -municode -O2 -Wall \
+      -o "${WRAPPER_EXE}" "${WRAPPER_SRC}" || die "wrapper 編譯失敗"
+}
+
+# 安裝或更新 wrapper：Steam 更新後 steamwebhelper.exe 會被換回 Valve 原檔，
+# 此時把新的原檔改名為 _real（覆蓋舊版），再放回 wrapper。
+install_wrapper() {
+  local helper="${HELPER_DIR}/steamwebhelper.exe" real="${HELPER_DIR}/steamwebhelper_real.exe"
+  [[ -f "${helper}" ]] || die "找不到 ${helper}（Steam 尚未完成首次更新）"
+  build_wrapper
+  if is_wrapper "${helper}"; then
+    cmp -s "${WRAPPER_EXE}" "${helper}" || install -m 755 "${WRAPPER_EXE}" "${helper}"
+    [[ -f "${real}" ]] || die "wrapper 已安裝但缺少 ${real}，請重新安裝 Steam"
+    ok "webhelper wrapper 已就緒"
+    return 0
+  fi
+  mv -f "${helper}" "${real}"
+  install -m 755 "${WRAPPER_EXE}" "${helper}"
+  ok "已安裝 webhelper wrapper（原檔改名為 steamwebhelper_real.exe）"
+}
+
+if [[ "${1:-}" == "--wrapper" ]]; then
+  install_wrapper
+  exit 0
+fi
+[[ -z "${1:-}" ]] || die "未知參數：$1（可用：--wrapper）"
 
 # ---- 1. 下載（每次重新下載，取得 Valve 目前版本）-----------------------------
 mkdir -p "${CACHE_DIR}"
@@ -74,4 +118,22 @@ done
 wait "${pid}" || die "安裝程式失敗（log：${CACHE_DIR}/install.log）"
 [[ -f "${STEAM_EXE_UNIX}" ]] || die "安裝後找不到 Steam.exe"
 ok "Steam 已安裝：${STEAM_EXE_UNIX}"
-log "啟動：bin/wsm-steam（第一次會自我更新並重新啟動數次，約 1～3 分鐘）"
+
+# ---- 4. 首次更新：在背景執行 Steam，等 64-bit 客戶端與 CEF helper 下載完成 --------
+# steamwebhelper.exe 要等首次更新後才存在，所以必須先跑一次 Steam 才能安裝 wrapper。
+log "執行 Steam 首次更新（約 500 MB，最多 ${FIRST_UPDATE_TIMEOUT}s）"
+WSM_PREFIX="${PREFIX_NAME}" WSM_WINE_VERSION="${WINE_VERSION}" WINEDEBUG=-all \
+  "${ROOT}/bin/wsm-wine" 'C:\Program Files (x86)\Steam\steam.exe' -no-cef-sandbox -cef-disable-gpu -noverifyfiles \
+  > "${CACHE_DIR}/first-run.log" 2>&1 &
+waited=0
+# 64-bit 客戶端安裝完成後才會產生 steamclient64.dll 與 cef.win64 helper
+until [[ -f "${HELPER_DIR}/steamwebhelper.exe" && -f "${STEAM_EXE_UNIX%/*}/steamclient64.dll" ]]; do
+  (( waited >= FIRST_UPDATE_TIMEOUT )) && { WSM_STEAM_PREFIX="${PREFIX_NAME}" WSM_WINE_VERSION="${WINE_VERSION}" "${ROOT}/bin/wsm-steam" --stop; die "首次更新逾時"; }
+  sleep 2; waited=$((waited + 2))
+done
+sleep 10   # 讓 bootstrapper 完成檔案搬移
+WSM_STEAM_PREFIX="${PREFIX_NAME}" WSM_WINE_VERSION="${WINE_VERSION}" "${ROOT}/bin/wsm-steam" --stop
+ok "首次更新完成"
+
+install_wrapper
+log "啟動：bin/wsm-steam"
