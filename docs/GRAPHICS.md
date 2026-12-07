@@ -125,7 +125,8 @@ DXMT v0.80 預編譯版一開始回報 `Failed to create metal view, it seems li
 
 ### 7.2 待確認與後續
 
-- **從原始碼建置 DXMT**：目前用的是預編譯版。GPL 專案需要能從原始碼重現，`scripts/build-dxmt.sh` 需要 llvm@15、mingw-w64 與 Xcode Metal Toolchain。
+- ✅ **從原始碼建置 DXMT（2026-12-07 完成）**：`scripts/build-dxmt.sh` 以 llvm@15 15.0.7、mingw-w64（GCC 16.2）與 Xcode Metal Toolchain 建置 v0.80（commit `589adb78`）。安裝後 x86_64／i386 測試都是 FL 11_0、像素驗證 PASS，與預編譯版結果一致。
+  - GCC 16 的 libstdc++ 不再間接引入 `<iomanip>`，需要 `patches/dxmt/0001-util-include-iomanip-for-GCC-16.patch`。
 - **實際遊戲驗證**：測試程式只用到基本管線；geometry shader、stream output、MSAA、多執行緒 deferred context 等功能還沒驗證。
 - **Intel 支援是 experimental**，DXMT 預計 macOS 28 後移除 Intel 支援。
 - 修補檔的 `on_main_thread` 與 `macdrv_init_display_devices` 是 NULL（DXMT v0.80 沒有使用）。DXMT 升級後要重新比對 `macdrv_functions_t`。

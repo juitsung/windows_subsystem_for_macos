@@ -1,0 +1,19 @@
+From: windowsSubsystemMacOS
+Subject: [PATCH] util: include <iomanip> in com_guid.cpp
+
+std::setw/std::setfill come from <iomanip>; GCC 16 libstdc++ (mingw-w64
+14.0.0 on Homebrew) no longer pulls it in transitively.
+
+Applies to: DXMT v0.80
+---
+diff -ru a/src/util/com/com_guid.cpp b/src/util/com/com_guid.cpp
+--- a/src/util/com/com_guid.cpp	2026-12-07 21:00:39
++++ b/src/util/com/com_guid.cpp	2026-12-07 21:00:44
+@@ -8,6 +8,7 @@
+  * See <https://github.com/doitsujin/dxvk/blob/master/LICENSE>
+  */
+ 
++#include <iomanip>  // std::setw / std::setfill (not pulled in transitively by GCC 16 libstdc++)
+ #include <mutex>
+ #include <unordered_set>
+ 
