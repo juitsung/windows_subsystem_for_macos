@@ -29,6 +29,7 @@ readonly WINE_VERSION="11.0"
 readonly WINE_SHA256="c07a6857933c1fc60dff5448d79f39c92481c1e9db5aa628db9d0358446e0701"
 
 # ---- 路徑設定 ---------------------------------------------------------------
+readonly PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly WSM_HOME="${WSM_HOME:-${HOME}/.wsm}"
 readonly CACHE_DIR="${WSM_HOME}/cache"
 readonly BUILD_ROOT="${WSM_HOME}/build"
@@ -153,6 +154,26 @@ fetch_source() {
     log "解壓縮原始碼"
     tar -xJf "${TARBALL}" -C "${BUILD_ROOT}"
   fi
+  apply_patches
+}
+
+# ---- 2.1 套用 WSM 修補檔（patches/wine/*.patch，依檔名排序）-------------------
+# 冪等：若反向套用的 dry-run 成功，代表已套用過，略過。
+apply_patches() {
+  local patch_dir="${PROJECT_ROOT}/patches/wine"
+  [[ -d "${patch_dir}" ]] || return 0
+  local p
+  for p in "${patch_dir}"/*.patch; do
+    [[ -f "${p}" ]] || continue
+    if patch -d "${SRC_DIR}" -p1 -R --dry-run -s -f < "${p}" >/dev/null 2>&1; then
+      ok "修補檔已套用：$(basename "${p}")"
+    elif patch -d "${SRC_DIR}" -p1 --dry-run -s -f < "${p}" >/dev/null 2>&1; then
+      patch -d "${SRC_DIR}" -p1 -s -f < "${p}"
+      ok "套用修補檔：$(basename "${p}")"
+    else
+      die "修補檔無法套用（Wine 版本不符？）：${p}"
+    fi
+  done
 }
 
 # ---- 3. configure -----------------------------------------------------------
@@ -246,6 +267,14 @@ verify_install() {
 
   [[ -f "${PREFIX}/lib/wine/x86_64-windows/winevulkan.dll" ]] \
     || warn "未建置 winevulkan.dll，Vulkan/MoltenVK 將無法使用"
+
+  # DXMT 需要 winemac.so 匯出 Metal view 相關符號（patches/wine/0001-*）
+  local sym missing=0
+  for sym in _get_win_data _release_win_data _macdrv_view_create_metal_view \
+             _macdrv_view_get_metal_layer _macdrv_view_release_metal_view; do
+    nm -gU "${PREFIX}/lib/wine/x86_64-unix/winemac.so" | awk '{print $NF}' | grep -qx "${sym}" || { warn "winemac.so 未匯出 ${sym}"; missing=1; }
+  done
+  (( missing == 0 )) && ok "winemac.so 已匯出 DXMT 所需符號"
 }
 
 main() {

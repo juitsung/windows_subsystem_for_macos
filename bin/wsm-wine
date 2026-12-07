@@ -9,7 +9,7 @@
 #
 # 環境變數：
 #   WSM_HOME          WSM 根目錄（預設 ~/.wsm）
-#   WSM_WINE_VERSION  使用的 Wine runtime 版本（預設 11.0）
+#   WSM_WINE_VERSION  使用的 Wine runtime（預設 11.0；變體如 11.0-dxmt）
 #   WSM_PREFIX        Wine prefix 名稱（預設 default；白名單 [A-Za-z0-9_-]{1,32}）
 #   WINEDLLOVERRIDES  若使用者已設定則沿用，否則預設停用 Mono / Gecko 安裝提示
 #
@@ -34,7 +34,8 @@ die() { printf 'wsm-wine: %s\n' "$*" >&2; exit 1; }
 # ---- 輸入驗證（白名單）-------------------------------------------------------
 # prefix 名稱會組成檔案路徑，必須擋掉 ../ 與特殊字元
 [[ "${PREFIX_NAME}" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "WSM_PREFIX 不合法：${PREFIX_NAME}"
-[[ "${WINE_VERSION}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "WSM_WINE_VERSION 不合法：${WINE_VERSION}"
+# 版本可帶 runtime 變體後綴，例如 11.0-dxmt（同一 Wine 基底 + 不同圖形轉譯層）
+[[ "${WINE_VERSION}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z0-9]{1,16})?$ ]] || die "WSM_WINE_VERSION 不合法：${WINE_VERSION}"
 [[ -x "${WINE_BIN}" ]] || die "找不到 ${WINE_BIN}，請先執行 scripts/build-wine.sh"
 (( $# > 0 )) || die "用法：wsm-wine <程式> [參數...]"
 

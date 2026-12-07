@@ -1,0 +1,194 @@
+From: windowsSubsystemMacOS
+Subject: [PATCH] winemac.drv: add macdrv_functions interface for DXMT
+
+DXMT (D3D11/D3D10 -> Metal) obtains a window's Cocoa view through a
+"macdrv_functions" table (CrossOver interface) looked up with dlsym().
+Upstream Wine 11 lacks it, hides unix library symbols, and changed the
+macdrv_win_data layout DXMT reads, so DXMT fails with "Failed to create
+metal view".
+
+Export the table with wrappers that create a client surface (Wine 11 only
+attaches a client view once one exists), return DXMT's expected struct
+layout, and release the surface together with the Metal view.
+
+Applies to: Wine 11.0. Tested with DXMT v0.80.
+---
+diff -ru a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+--- a/dlls/winemac.drv/window.c	2026-12-07 20:40:54
++++ b/dlls/winemac.drv/window.c	2026-12-07 20:40:54
+@@ -36,6 +36,7 @@
+ 
+ #include "macdrv.h"
+ #include "wine/server.h"
++#include "wine/list.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(macdrv);
+ 
+@@ -2161,3 +2162,167 @@
+     pthread_mutex_init(&win_data_mutex, &attr);
+     pthread_mutexattr_destroy(&attr);
+ }
++
++
++/***********************************************************************
++ *              DXMT compatibility interface (WSM)
++ *
++ * DXMT (D3D11/D3D10 -> Metal) looks up a "macdrv_functions" table with
++ * dlsym(RTLD_DEFAULT) to obtain the Cocoa view of a window and attach a
++ * CAMetalLayer to it. This interface comes from CrossOver's Wine; upstream
++ * Wine 11 does not provide it, and its struct macdrv_win_data layout no
++ * longer matches the one DXMT reads (hwnd, cocoa_window, cocoa_view,
++ * client_cocoa_view).
++ *
++ * In Wine 11 a window only gets a client Cocoa view once a client surface
++ * exists (as for OpenGL/Vulkan), so get_win_data below creates one and
++ * returns a struct with DXMT's expected layout. DXMT calls, in order:
++ *   get_win_data -> macdrv_view_create_metal_view -> macdrv_view_get_metal_layer
++ *   -> release_win_data, and later macdrv_view_release_metal_view.
++ * The client surface is kept alive for as long as the Metal view exists.
++ */
++
++/* Layout expected by DXMT (<= v0.80); the first four fields must not change. */
++struct dxmt_win_data
++{
++    HWND                          hwnd;
++    macdrv_window                 cocoa_window;
++    macdrv_view                   cocoa_view;
++    macdrv_view                   client_cocoa_view;
++    /* WSM private fields below */
++    struct macdrv_win_data       *data;     /* locked real data, released in dxmt_release_win_data */
++    struct macdrv_client_surface *surface;  /* client surface owning client_cocoa_view */
++};
++
++/* Metal view -> client surface, so the surface is released together with the view. */
++struct dxmt_view_entry
++{
++    struct list                   entry;
++    macdrv_metal_view             metal_view;
++    struct macdrv_client_surface *surface;
++};
++
++static struct list dxmt_views = LIST_INIT(dxmt_views);
++static pthread_mutex_t dxmt_views_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++/* Surface created by dxmt_get_win_data and not yet owned by a Metal view.
++ * DXMT performs the get/create/release sequence on a single thread. */
++static __thread struct macdrv_client_surface *dxmt_pending_surface;
++
++static struct macdrv_win_data *dxmt_get_win_data(HWND hwnd)
++{
++    struct dxmt_win_data *compat;
++    struct macdrv_client_surface *surface;
++
++    /* DXMT dereferences the result without a NULL check: always return a struct. */
++    if (!(compat = calloc(1, sizeof(*compat)))) return NULL;
++    compat->hwnd = hwnd;
++
++    /* Create the client surface before taking the win_data lock. */
++    if (!(surface = macdrv_client_surface_create(hwnd)))
++    {
++        WARN("DXMT: failed to create client surface for %p\n", hwnd);
++        return (struct macdrv_win_data *)compat;
++    }
++
++    if ((compat->data = get_win_data(hwnd)))
++        compat->cocoa_window = compat->data->cocoa_window;
++    compat->cocoa_view = surface->cocoa_view;
++    compat->client_cocoa_view = surface->cocoa_view;
++    compat->surface = surface;
++    dxmt_pending_surface = surface;
++
++    TRACE("DXMT: hwnd %p cocoa_window %p view %p\n", hwnd, compat->cocoa_window, compat->client_cocoa_view);
++    return (struct macdrv_win_data *)compat;
++}
++
++static void dxmt_release_win_data(struct macdrv_win_data *data)
++{
++    struct dxmt_win_data *compat = (struct dxmt_win_data *)data;
++
++    if (!compat) return;
++    if (compat->data) release_win_data(compat->data);
++    /* Metal view creation failed: nobody owns the surface, release it now. */
++    if (compat->surface && dxmt_pending_surface == compat->surface)
++    {
++        dxmt_pending_surface = NULL;
++        client_surface_release(&compat->surface->client);
++    }
++    free(compat);
++}
++
++static macdrv_metal_view dxmt_view_create_metal_view(macdrv_view v, macdrv_metal_device d)
++{
++    macdrv_metal_view view;
++    struct dxmt_view_entry *e;
++    struct macdrv_client_surface *surface = dxmt_pending_surface;
++
++    if (!v) return NULL;
++    if (!(view = macdrv_view_create_metal_view(v, d))) return NULL;
++
++    /* Hand the pending surface over to this Metal view. */
++    if (surface && surface->cocoa_view == v && (e = malloc(sizeof(*e))))
++    {
++        e->metal_view = view;
++        e->surface = surface;
++        pthread_mutex_lock(&dxmt_views_mutex);
++        list_add_tail(&dxmt_views, &e->entry);
++        pthread_mutex_unlock(&dxmt_views_mutex);
++        dxmt_pending_surface = NULL;
++    }
++    return view;
++}
++
++static void dxmt_view_release_metal_view(macdrv_metal_view v)
++{
++    struct dxmt_view_entry *e, *found = NULL;
++
++    if (!v) return;
++    macdrv_view_release_metal_view(v);
++
++    pthread_mutex_lock(&dxmt_views_mutex);
++    LIST_FOR_EACH_ENTRY(e, &dxmt_views, struct dxmt_view_entry, entry)
++    {
++        if (e->metal_view != v) continue;
++        list_remove(&e->entry);
++        found = e;
++        break;
++    }
++    pthread_mutex_unlock(&dxmt_views_mutex);
++
++    if (found)
++    {
++        client_surface_release(&found->surface->client);
++        free(found);
++    }
++}
++
++/* Field order must match DXMT's struct macdrv_functions_t. */
++struct macdrv_functions_t
++{
++    void (*macdrv_init_display_devices)(BOOL);
++    struct macdrv_win_data *(*get_win_data)(HWND hwnd);
++    void (*release_win_data)(struct macdrv_win_data *data);
++    macdrv_window (*macdrv_get_cocoa_window)(HWND hwnd, BOOL require_on_screen);
++    macdrv_metal_device (*macdrv_create_metal_device)(void);
++    void (*macdrv_release_metal_device)(macdrv_metal_device d);
++    macdrv_metal_view (*macdrv_view_create_metal_view)(macdrv_view v, macdrv_metal_device d);
++    macdrv_metal_layer (*macdrv_view_get_metal_layer)(macdrv_metal_view v);
++    void (*macdrv_view_release_metal_view)(macdrv_metal_view v);
++    void (*on_main_thread)(void *block);
++};
++
++/* Not provided by Wine 11 / unused by DXMT: macdrv_init_display_devices, on_main_thread. */
++__attribute__((visibility("default"))) const struct macdrv_functions_t macdrv_functions =
++{
++    NULL,
++    dxmt_get_win_data,
++    dxmt_release_win_data,
++    macdrv_get_cocoa_window,
++    macdrv_create_metal_device,
++    macdrv_release_metal_device,
++    dxmt_view_create_metal_view,
++    macdrv_view_get_metal_layer,
++    dxmt_view_release_metal_view,
++    NULL,
++};

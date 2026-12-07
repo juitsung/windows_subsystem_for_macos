@@ -42,7 +42,8 @@
 
 | 元件 | 用途 | 授權 | 待評估事項 |
 |---|---|---|---|
-| DXVK | D3D9/10/11 → Vulkan | zlib | 上游 DXVK 需要 geometry shader、transform feedback 等 Vulkan 功能，MoltenVK 的支援度待確認；先以 Wine 內建 wined3d 作為基準 |
+| DXMT（從原始碼建置） | D3D11/10 → Metal | LGPL-2.1 | 目前使用預編譯版；原始碼建置需要 llvm@15、mingw-w64、Metal Toolchain |
+| DXVK-macOS | D3D9/10/11 → Vulkan | zlib | 已棄用或封存，暫不採用（見 GRAPHICS.md §6） |
 | FreeRDP | RemoteApp 視窗串流（VM runtime） | Apache-2.0 | Phase 3 |
 
 ## 3. 安裝步驟
@@ -91,6 +92,24 @@ WSM_BUILD_TIMEOUT=21600 scripts/build-wine.sh   # 加大編譯逾時（秒，預
 - Vulkan 以 `ac_cv_lib_soname_vulkan=` 強制直接載入 `libMoltenVK.dylib`（不經 Khronos loader），原因見 GRAPHICS.md §2。
 - 原始碼以腳本內鎖定的 SHA-256 驗證；目前是首次下載時記錄的值（TOFU），尚未以 GPG 簽章交叉驗證（待確認）。
 
+### 3.1.1 Wine 修補檔
+
+`scripts/build-wine.sh` 會在解壓縮後，依檔名順序套用 `patches/wine/*.patch`（冪等；已套用就略過，套用失敗就中止）。
+
+| 修補檔 | 目的 |
+|---|---|
+| `0001-winemac-add-DXMT-macdrv_functions-compat-interface.patch` | 讓 DXMT 能在 Wine 11 取得視窗的 Cocoa view（見 GRAPHICS.md §7.1） |
+
+### 3.1.2 DXMT runtime 變體（D3D11/10 → Metal）
+
+```bash
+scripts/install-dxmt.sh                 # 建立 ~/.wsm/runtimes/wine-11.0-dxmt
+WSM_WINE_VERSION=11.0-dxmt bin/wsm-wine 'C:\path\game.exe'
+```
+- 目前使用 DXMT v0.80 官方預編譯版（以 SHA-256 鎖定）；從原始碼建置是後續工作。
+- 用 APFS clonefile 從基底 runtime 複製，只取代 d3d11/dxgi/d3d10core/winemetal；基底 runtime 不受影響。
+- 來源與授權記錄在變體目錄的 `WSM_RUNTIME_INFO`。
+
 ### 3.2 啟動與驗證 Game Runtime
 
 ```bash
@@ -138,6 +157,7 @@ WSM_VM_CPUS=6 WSM_VM_MEM_MIB=8192 scripts/vm-win11.sh start        # 調整資�
 | 移除 Wine runtime | `rm -rf ~/.wsm/runtimes/wine-11.0 ~/.wsm/build/wine-11.0 ~/.wsm/build/wine-11.0-obj` | 只影響 WSM；runtime 約 1.1 GB、建置目錄約 2.7 GB |
 | 只釋放建置空間 | `rm -rf ~/.wsm/build/wine-11.0-obj` | 保留已安裝 runtime；之後重新建置需完整重編 |
 | 刪除 VM | `rm -rf ~/.wsm/vms/<名稱>` | ⚠️ 會刪除 VM 系統碟、UEFI 變數與 TPM 狀態（BitLocker 金鑰會一併遺失）；原始 ISO 不受影響 |
+| 移除 DXMT 變體 | `rm -rf ~/.wsm/runtimes/wine-11.0-dxmt` | 只影響使用 `11.0-dxmt` 的遊戲；基底 runtime 不受影響 |
 | 移除遊戲 prefix | `rm -rf ~/.wsm/prefixes/<名稱>` | ⚠️ 會刪除該 prefix 內安裝的遊戲與存檔 |
 | 移除遊戲工具鏈 | `brew uninstall molten-vk vulkan-loader vulkan-headers lld` | 若其他專案也使用 llvm/bison/freetype/gnutls，請勿移除 |
 

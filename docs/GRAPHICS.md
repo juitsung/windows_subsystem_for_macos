@@ -8,6 +8,8 @@
 
 **在 Intel Mac 上，Wine 內建的 wined3d 無論使用 OpenGL 或 Vulkan（MoltenVK）後端，D3D11 最高只到 Feature Level 9_3，無法執行需要 FL 10_0／11_0 的 D3D10/11 遊戲。**
 
+> **更新（§7）**：改用 **DXMT**（D3D11 → Metal）後，本機可以 **FL 11_0 正確繪製**（64 位元與 32 位元都通過）。
+
 | Renderer | 取得的 FL | 判定 |
 |---|---|---|
 | wined3d + OpenGL（macOS GL 4.1） | 9_3 | ❌ D3D10/11 遊戲不可用 |
@@ -93,3 +95,38 @@
 
 1. **可行性快測**：下載 DXMT v0.80 官方預編譯版並驗證 SHA-256，只裝在測試 prefix，用 `tests/d3d11/run.sh` 量測 FL 與像素驗證。不必先投資完整的建置環境，就能知道 DXMT 在 5300M 加上 Wine 11 上能不能用。
 2. **快測通過才進行**：建立 `scripts/build-dxmt.sh`，用 llvm@15、mingw-w64 和 Metal Toolchain 從原始碼編譯（GPL 專案需要能從原始碼重現）。
+
+## 7. DXMT 快測結果（2026-12-07）✅
+
+Runtime 變體 `wine-11.0-dxmt`：Wine 11.0 加上 DXMT v0.80 官方預編譯版（`scripts/install-dxmt.sh`）。
+
+| 測試 | GPU | Feature Level | 像素驗證 | FPS* |
+|---|---|---|---|---|
+| x86_64 `triangle-x86_64.exe` | AMD Radeon Pro 5300M | **11_0** | **PASS**（中心點 109,74,72 與重心插值理論值一致） | 115–197 |
+| i386（WoW64）`triangle-i386.exe` | AMD Radeon Pro 5300M | **11_0** | **PASS** | 118–122 |
+
+\* 只畫一個三角形的 FPS 只代表管線可以運作，不代表遊戲效能。
+
+**結論：在本機（Intel + AMD 5000 系列）上，DXMT 可以讓 D3D11 程式以 FL 11_0 正確繪製，D3D10/11 遊戲路線可行。** 與 wined3d（只到 FL 9_3）相比是質的差異。
+
+### 7.1 整合 Wine 11 時遇到的問題與修正
+
+DXMT v0.80 預編譯版一開始回報 `Failed to create metal view, it seems like your Wine has no exported symbols needed by DXMT.`，有三層原因：
+
+1. **符號不可見**：Wine 以 `-fvisibility=hidden` 編譯 unixlib，`dlsym(RTLD_DEFAULT, …)` 找不到 winemac 的函式。
+2. **ABI 不相容**：DXMT 自己定義了 `struct macdrv_win_data { hwnd, cocoa_window, cocoa_view, client_cocoa_view }`，但 Wine 11 的版面是 `{ hwnd, cocoa_window, client_view, struct window_rects rects, … }`，第 4 個欄位會被誤讀。
+3. **Wine 11 的 client surface 設計**：視窗只有在建立 client surface（OpenGL/Vulkan 也是這樣）之後才有 client Cocoa view，一般 D3D 視窗的 `client_view` 是 NULL。
+
+修正：`patches/wine/0001-winemac-add-DXMT-macdrv_functions-compat-interface.patch`
+- 匯出 DXMT 會優先查找的 **`macdrv_functions`** 函式表（CrossOver 介面，欄位順序與 DXMT 的 `macdrv_functions_t` 一致）。
+- `get_win_data` 包裝會先建立 client surface，再回傳符合 DXMT 舊版面的相容結構。
+- `create_metal_view`／`release_metal_view` 包裝記錄 Metal view 對應的 surface，釋放 view 時一併釋放 surface，避免洩漏。
+- 只新增程式碼，不修改 Wine 既有行為；基準 runtime 的回歸測試（smoke 6/6、wined3d 結果）不變。
+
+### 7.2 待確認與後續
+
+- **從原始碼建置 DXMT**：目前用的是預編譯版。GPL 專案需要能從原始碼重現，`scripts/build-dxmt.sh` 需要 llvm@15、mingw-w64 與 Xcode Metal Toolchain。
+- **實際遊戲驗證**：測試程式只用到基本管線；geometry shader、stream output、MSAA、多執行緒 deferred context 等功能還沒驗證。
+- **Intel 支援是 experimental**，DXMT 預計 macOS 28 後移除 Intel 支援。
+- 修補檔的 `on_main_thread` 與 `macdrv_init_display_devices` 是 NULL（DXMT v0.80 沒有使用）。DXMT 升級後要重新比對 `macdrv_functions_t`。
+- 長時間執行、反覆建立／銷毀 swap chain 時的資源釋放還沒有壓力測試。
