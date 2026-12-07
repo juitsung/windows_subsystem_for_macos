@@ -47,3 +47,48 @@
    - D3D9 及更早的遊戲走 wined3d（下一步用 D3D9 測試程式驗證）。
    - D3D10/11 遊戲評估 DXVK-macOS。
 2. **中長期**：Intel 平台在 macOS 27 後不再受支援，而能完整跑 D3D11/12 的方案（D3DMetal、KosmicKrisp）都以 Apple Silicon 為目標。**遊戲這個目標的主戰場應該放在 Apple Silicon**，Intel 只能做到有限支援。
+
+## 6. D3D10/11 轉譯層評估：DXVK-macOS 與 DXMT（2026-12-07）
+
+### 6.1 專案現況
+
+| 項目 | DXVK-macOS | DXMT |
+|---|---|---|
+| 原理 | D3D → Vulkan → MoltenVK → Metal | **D3D11/10 → Metal 直接轉譯**（DXBC → Metal AIR） |
+| 涵蓋 API | d3d8/9/10/11、dxgi（metalsharp 3.1 版） | D3D11、D3D10（v0.60 起） |
+| 維護狀態 | ⚠️ Gcenx 版已宣告棄用（改推 Sikarugir 與 KosmicKrisp）；metalsharp 版已於 2026-11-23 封存，開發移到 `metalsharp/MetalVulkan` | ✅ 持續發布（最新 v0.80，v0.81 規劃中）；CrossOver 25 起採用 |
+| Intel Mac | ❌ 文件沒提到；測試與修正都以 Apple Silicon 為主 | ⚠️ v0.72 起 **experimental**，明列支援 **AMD 5000 系列**（本機 Radeon Pro 5300M 屬於此系列）與 UHD 630；預計 macOS 28 後移除 Intel 支援 |
+| macOS 需求 | — | 14 以上（建議 15 以上）；本機 26.7 ✅ |
+| MoltenVK | ❌ 需要**自訂修補版** MoltenVK（上游版本「部分畫面錯誤或完全無法繪製」） | 不使用 Vulkan |
+| Wine 修改 | 需要 portability enumeration 修補（本專案已改為直接載入 MoltenVK，可能不需要；待確認） | 可能需要讓 `winemac.so` 的符號對外可見（`visibility("default")`）（待確認） |
+| 授權 | zlib | LGPL-2.1（v0.80 起；先前為 MIT）— 與 GPL-2.0-or-later 相容 |
+| 預編譯版本 | 有（x86_64／i386 DLL 加上自訂 MoltenVK） | 有（release assets） |
+
+### 6.2 建置需求與本機成本
+
+| 需求 | DXVK-macOS | DXMT | 本機狀態 |
+|---|---|---|---|
+| Meson + Ninja | ✅ | ✅（≥ 1.3） | 已安裝 meson 1.12.1 |
+| Windows C++ 交叉編譯器 | mingw-w64 gcc（x86_64 與 i686） | mingw-w64 或 llvm-mingw | `mingw-w64` 14.0.0 **有 bottle**（約 361 MB） |
+| 原生 LLVM | — | **LLVM 15**（必須是 15 版，需要 headers 和靜態函式庫） | `llvm@15` 15.0.7 **有 bottle**（約 279 MB） |
+| Metal 工具鏈 | — | Xcode 16 以上 + Metal Toolchain | Xcode 26.5 ✅；Metal Toolchain **未安裝**（需執行 `xcodebuild -downloadComponent MetalToolchain`） |
+| glslang | ✅ | — | 需要從原始碼編譯（連同 spirv-tools） |
+| Wine 建置目錄 | — | ✅（需要 Wine headers 與 tools） | 已保留在 `~/.wsm/build/wine-11.0-obj` |
+
+### 6.3 結論
+
+**建議改為評估 DXMT，暫停 DXVK-macOS。** 理由：
+1. **硬體對得上**：DXMT 明確支援本機的 AMD 5000 系列 GPU；DXVK-macOS 的維護者以 Apple Silicon 為主，Intel 沒有人驗證。
+2. **不受 geometry shader 限制**：DXMT 直接轉譯到 Metal，不經過 MoltenVK 的 Vulkan 功能檢查（Metal 上的 GS 模擬能力待確認）。
+3. **維護狀態**：DXVK-macOS 兩個主要 fork 都已棄用或封存；DXMT 持續發布，CrossOver 也在用。
+4. **建置成本可接受**：主要依賴都有預編譯套件。
+
+**風險**：
+- Intel 支援標示為 experimental，而且 macOS 28 後會移除。
+- 沒有針對 Wine 11 的相容性聲明。
+- 可能需要修改 Wine 讓 `winemac.so` 符號可見，那就要重新編譯 Wine（約 1 小時）。
+
+### 6.4 建議步驟
+
+1. **可行性快測**：下載 DXMT v0.80 官方預編譯版並驗證 SHA-256，只裝在測試 prefix，用 `tests/d3d11/run.sh` 量測 FL 與像素驗證。不必先投資完整的建置環境，就能知道 DXMT 在 5300M 加上 Wine 11 上能不能用。
+2. **快測通過才進行**：建立 `scripts/build-dxmt.sh`，用 llvm@15、mingw-w64 和 Metal Toolchain 從原始碼編譯（GPL 專案需要能從原始碼重現）。
