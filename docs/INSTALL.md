@@ -1,0 +1,125 @@
+# 安裝與部署程序
+
+本文件描述 windowsSubsystemMacOS（以下簡稱 WSM）在 macOS Host 端的依賴安裝、驗證與復原方式。
+
+## 1. 支援平台
+
+| 項目 | 需求 | 備註 |
+|---|---|---|
+| macOS | 26.x | 開發機：macOS 26.7.3 |
+| CPU | Intel x86_64（Phase 0–3）；Apple Silicon（Phase 4 起） | macOS 26 為最後支援 Intel 的版本 |
+| 虛擬化 | `sysctl kern.hv_support` = 1 | Hypervisor.framework |
+| 記憶體 | ≥ 8 GiB（建議 16 GiB） | Guest 至少分配 4 GiB |
+| 磁碟 | ≥ 80 GiB 可用空間 | Win11 系統碟 64 GiB 起 |
+| 套件管理 | Homebrew | 需要 Xcode Command Line Tools（原始碼編譯用） |
+
+> ⚠️ **Homebrew Tier 3 警告**：Intel 搭配 macOS 26 在 Homebrew 屬於 Tier 3 平台，**沒有預編譯 bottle**，所有套件都會從原始碼編譯。第一次安裝 swtpm 約需數十分鐘。
+
+## 2. 依賴清單
+
+### 2.1 已採用（宣告於 `Brewfile`）
+
+| 套件 | 用途 | 授權 | 與本專案（GPL-2.0-or-later）的關係 |
+|---|---|---|---|
+| `qemu` | VMM 後端（`-accel hvf`）；內附 edk2/OVMF UEFI 韌體 | GPL-2.0-only | 以獨立程序執行，不連結 |
+| `swtpm` | 軟體 TPM 2.0，Windows 11 必要 | BSD-3-Clause | 以獨立程序執行 |
+
+| `llvm`、`lld` | Wine PE 模組交叉編譯（取代 mingw-w64） | Apache-2.0 WITH LLVM-exception | 僅建置時使用 |
+| `bison`、`pkgconf` | Wine 建置工具 | GPL-3.0-or-later / ISC | 僅建置時使用 |
+| `freetype` | 字型繪製 | FTL / GPL-2.0 | 由 Wine 動態載入 |
+| `gnutls` | TLS（schannel），遊戲啟動器連線 | LGPL-2.1-or-later | 由 Wine 動態載入 |
+| `sdl2-compat` | 遊戲手把 | Zlib | 由 Wine 動態載入 |
+| `molten-vk` | Vulkan → Metal | Apache-2.0 | 本專案採 GPL-2.0-or-later，可依 GPLv3 條款與 Apache-2.0 相容；仍以獨立 runtime 元件散布 |
+| `vulkan-loader`、`vulkan-headers` | Vulkan loader | Apache-2.0 | 同上 |
+
+### 2.2 自行從原始碼編譯（不經 Homebrew）
+
+| 元件 | 版本 | 腳本 | 授權 | 說明 |
+|---|---|---|---|---|
+| Wine | 11.0（stable） | `scripts/build-wine.sh` | LGPL-2.1-or-later | Homebrew 的 `wine-stable`/`wine@devel` cask 已於 2026-09-01 停用（fails_gatekeeper_check） |
+
+### 2.3 規劃中（尚未納入）
+
+| 元件 | 用途 | 授權 | 待評估事項 |
+|---|---|---|---|
+| DXVK | D3D9/10/11 → Vulkan | zlib | 上游 DXVK 需要 geometry shader、transform feedback 等 Vulkan 功能，MoltenVK 的支援度待確認；先以 Wine 內建 wined3d 作為基準 |
+| FreeRDP | RemoteApp 視窗串流（VM runtime） | Apache-2.0 | Phase 3 |
+
+## 3. 安裝步驟
+
+```bash
+# 安裝缺少的依賴並驗證（可重複執行，不會升級已安裝的套件）
+scripts/install-deps.sh
+
+# 只驗證、不安裝（CI 或檢查環境用）
+scripts/install-deps.sh --check
+
+# 原始碼編譯較慢時可加大逾時（單位：秒，預設 7200）
+WSM_INSTALL_TIMEOUT=10800 scripts/install-deps.sh
+```
+
+腳本的行為：
+1. 檢查 Host：macOS、Hypervisor.framework、記憶體、磁碟空間。
+2. 解析 `Brewfile`，用白名單驗證套件名稱格式，**只安裝缺少的套件**。
+   - 刻意不使用 `brew bundle install`，因為它預設會升級已安裝的套件；在 Tier 3 平台上，升級等於長時間原始碼編譯，還會連帶更新其他軟體共用的函式庫。
+   - 環境變數 `HOMEBREW_NO_AUTO_UPDATE=1`、`HOMEBREW_NO_INSTALL_UPGRADE=1`。
+3. 驗證：
+   - `qemu-system-x86_64`、`qemu-img`、`swtpm`、`swtpm_setup` 都存在
+   - QEMU 支援 `hvf` 加速器
+   - UEFI 韌體 `edk2-x86_64-code.fd`、`edk2-x86_64-secure-code.fd`、`edk2-i386-vars.fd` 都存在
+   - swtpm 支援 TPM 2.0
+   - LLVM clang + lld 可交叉編譯 x86_64 Windows PE
+   - MoltenVK 與 Vulkan loader 的動態函式庫存在
+
+### 3.1 編譯 Game Runtime（Wine）
+
+```bash
+scripts/build-wine.sh            # 下載 → SHA-256 驗證 → configure → make → install
+scripts/build-wine.sh --clean    # 清除建置目錄後重新建置
+WSM_BUILD_TIMEOUT=21600 scripts/build-wine.sh   # 加大編譯逾時（秒，預設 14400）
+```
+
+| 路徑 | 內容 |
+|---|---|
+| `~/.wsm/cache/` | 原始碼壓縮檔 |
+| `~/.wsm/build/wine-11.0{,-obj}/` | 原始碼與 out-of-tree 建置目錄（含 `configure.log`、`build.log`） |
+| `~/.wsm/runtimes/wine-11.0/` | 安裝結果 |
+
+可用 `WSM_HOME` 改變根目錄（路徑不可含空白）。建置策略：
+- 新 WoW64（`--enable-archs=i386,x86_64`）：32-bit Windows 程式不需要 32-bit macOS 程序。
+- PE 模組使用 Homebrew LLVM clang（`x86_64_CC`/`i386_CC`）加上 lld 交叉編譯；Unix 端使用 Apple clang。
+- 原始碼以腳本內鎖定的 SHA-256 驗證；目前是首次下載時記錄的值（TOFU），尚未以 GPG 簽章交叉驗證（待確認）。
+
+### 3.2 啟動與驗證 Game Runtime
+
+```bash
+tests/smoke-wine.sh                              # 煙霧測試（可拋棄的 wsm-smoketest prefix）
+WSM_PREFIX=mygame bin/wsm-wine 'C:\path\game.exe'  # 執行 Windows 程式
+```
+
+**必須透過 `bin/wsm-wine` 啟動，不要直接執行 `~/.wsm/runtimes/wine-*/bin/wine`**，原因：
+- Wine 以檔名 dlopen Homebrew 函式庫（FreeType、GnuTLS、Vulkan/MoltenVK、SDL2）；新版 macOS 的 dyld 預設不再搜尋 `/usr/local/lib`，啟動器會設定 `DYLD_FALLBACK_LIBRARY_PATH`。
+- SIP 會在啟動受保護系統程式（`/usr/bin/env`、`/usr/bin/perl` 等）時清除 `DYLD_*` 變數，因此不可透過這些工具轉手啟動 Wine（測試腳本的逾時也因此以 bash 實作）。
+- 預設停用 Mono／Gecko 安裝提示（`WINEDLLOVERRIDES=mscoree,mshtml=`），否則首次建立 prefix 會跳出 GUI 對話框而卡住。
+- `WSM_PREFIX` 以白名單 `[A-Za-z0-9_-]{1,32}` 驗證，每個遊戲使用獨立 prefix（`~/.wsm/prefixes/<名稱>`）。
+
+已驗證項目（2026-12-07，Wine 11.0）：wineboot 無人值守完成、64-bit 與 32-bit（WoW64）cmd.exe、FreeType、GnuTLS 載入正常。Vulkan 目前只確認 loader 沒有錯誤，**尚未以實際的 Vulkan／D3D 程式驗證 MoltenVK 繪圖**（待確認）。
+
+## 4. 復原（Rollback）
+
+| 情境 | 指令 | 影響 |
+|---|---|---|
+| 移除 swtpm | `brew uninstall swtpm` | 只移除 swtpm；相依套件保留 |
+| 一併移除不再使用的相依套件 | `brew autoremove` | ⚠️ 會移除**所有**未被引用的相依套件，執行前請先用 `brew autoremove --dry-run` 確認 |
+| 移除 QEMU | `brew uninstall qemu` | 已建立的 VM 映像檔不受影響，但將無法啟動 |
+| 移除 Wine runtime | `rm -rf ~/.wsm/runtimes/wine-11.0 ~/.wsm/build/wine-11.0 ~/.wsm/build/wine-11.0-obj` | 只影響 WSM；runtime 約 1.1 GB、建置目錄約 2.7 GB |
+| 只釋放建置空間 | `rm -rf ~/.wsm/build/wine-11.0-obj` | 保留已安裝 runtime；之後重新建置需完整重編 |
+| 移除遊戲 prefix | `rm -rf ~/.wsm/prefixes/<名稱>` | ⚠️ 會刪除該 prefix 內安裝的遊戲與存檔 |
+| 移除遊戲工具鏈 | `brew uninstall molten-vk vulkan-loader vulkan-headers lld` | 若其他專案也使用 llvm/bison/freetype/gnutls，請勿移除 |
+
+> 安裝 swtpm 時，glib 會從 2.90.1 升到 2.90.2（patch 版本）；Homebrew 保留舊版 keg 直到執行 `brew cleanup`，必要時可用 `brew link --overwrite` 切回舊版（待確認）。
+
+## 5. 已知事項
+
+- 2026-12-07 首次安裝時，曾誤用 `brew bundle install`，在中止前已原始碼編譯並更新了 `libyaml`、`ca-certificates`、`openssl@4`、`automake`、`gnutls`。這些都是新版本，舊版仍保留在 Cellar。
+- Windows 11 的 Secure Boot：`edk2-i386-vars.fd` 範本沒有預先登錄 Microsoft 金鑰。Win11 只要求「支援」Secure Boot，安裝是否會被擋需要在 Phase 0 實測（待確認）。

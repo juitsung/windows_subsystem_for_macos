@@ -1,0 +1,12 @@
+# 建置產物（測試程式等）
+build/
+*.exe
+*.o
+*.obj
+
+# macOS
+.DS_Store
+
+# 機密資訊絕不進版控
+.env
+*.env

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# =============================================================================
+# SPDX-License-Identifier: GPL-2.0-or-later
+# wsm-wine — WSM Game Runtime 啟動器（Wine 的薄包裝）
+#
+# 用法：
+#   bin/wsm-wine <Windows 程式或 Wine 指令> [參數...]
+#   WSM_PREFIX=mygame bin/wsm-wine 'C:\Games\game.exe'
+#
+# 環境變數：
+#   WSM_HOME          WSM 根目錄（預設 ~/.wsm）
+#   WSM_WINE_VERSION  使用的 Wine runtime 版本（預設 11.0）
+#   WSM_PREFIX        Wine prefix 名稱（預設 default；白名單 [A-Za-z0-9_-]{1,32}）
+#   WINEDLLOVERRIDES  若使用者已設定則沿用，否則預設停用 Mono / Gecko 安裝提示
+#
+# 為何需要這個啟動器：
+#   1. Wine 以「檔名」dlopen Homebrew 函式庫（libfreetype.6.dylib、libvulkan.1.dylib…）。
+#      新版 macOS 的 dyld 預設不再搜尋 /usr/local/lib，必須設定
+#      DYLD_FALLBACK_LIBRARY_PATH，否則字型、TLS、Vulkan（MoltenVK）都會失效。
+#   2. SIP 會在啟動受保護的系統執行檔（/usr/bin/env、/usr/bin/perl、/bin/sh…）時
+#      清除所有 DYLD_* 變數，因此必須由本腳本「直接 exec」Wine，不可再經過系統工具轉手。
+#   3. 每個遊戲使用獨立 prefix，避免設定互相污染。
+# =============================================================================
+set -euo pipefail
+
+readonly WSM_HOME="${WSM_HOME:-${HOME}/.wsm}"
+readonly WINE_VERSION="${WSM_WINE_VERSION:-11.0}"
+readonly PREFIX_NAME="${WSM_PREFIX:-default}"
+readonly RUNTIME_DIR="${WSM_HOME}/runtimes/wine-${WINE_VERSION}"
+readonly WINE_BIN="${RUNTIME_DIR}/bin/wine"
+
+die() { printf 'wsm-wine: %s\n' "$*" >&2; exit 1; }
+
+# ---- 輸入驗證（白名單）-------------------------------------------------------
+# prefix 名稱會組成檔案路徑，必須擋掉 ../ 與特殊字元
+[[ "${PREFIX_NAME}" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "WSM_PREFIX 不合法：${PREFIX_NAME}"
+[[ "${WINE_VERSION}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "WSM_WINE_VERSION 不合法：${WINE_VERSION}"
+[[ -x "${WINE_BIN}" ]] || die "找不到 ${WINE_BIN}，請先執行 scripts/build-wine.sh"
+(( $# > 0 )) || die "用法：wsm-wine <程式> [參數...]"
+
+# ---- Homebrew 函式庫路徑 ----------------------------------------------------
+# 不在每次啟動時呼叫 `brew --prefix`（約 0.5 秒），改用環境變數或依 CPU 架構推斷
+if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then
+  brew_prefix="${HOMEBREW_PREFIX}"
+elif [[ "$(uname -m)" == "arm64" ]]; then
+  brew_prefix="/opt/homebrew"
+else
+  brew_prefix="/usr/local"
+fi
+[[ -d "${brew_prefix}/lib" ]] || die "找不到 Homebrew 函式庫目錄 ${brew_prefix}/lib"
+
+# 保留使用者原本的設定，再把 Homebrew 與系統路徑接在後面
+export DYLD_FALLBACK_LIBRARY_PATH="${DYLD_FALLBACK_LIBRARY_PATH:+${DYLD_FALLBACK_LIBRARY_PATH}:}${brew_prefix}/lib:/usr/lib"
+
+# ---- Wine 環境 --------------------------------------------------------------
+export WINEPREFIX="${WSM_HOME}/prefixes/${PREFIX_NAME}"
+# Wine 只會建立 prefix 本身，不會建立上層目錄
+mkdir -p "${WSM_HOME}/prefixes"
+
+# 預設停用 Mono / Gecko：首次建立 prefix 時它們會跳出 GUI 對話框，造成無人值守時卡住
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"
+# 預設關閉 fixme 訊息，保留錯誤；使用者可自行覆寫 WINEDEBUG
+export WINEDEBUG="${WINEDEBUG:--fixme-all}"
+
+exec "${WINE_BIN}" "$@"
