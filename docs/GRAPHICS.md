@@ -127,7 +127,40 @@ DXMT v0.80 預編譯版一開始回報 `Failed to create metal view, it seems li
 
 - ✅ **從原始碼建置 DXMT（2026-12-07 完成）**：`scripts/build-dxmt.sh` 以 llvm@15 15.0.7、mingw-w64（GCC 16.2）與 Xcode Metal Toolchain 建置 v0.80（commit `589adb78`）。安裝後 x86_64／i386 測試都是 FL 11_0、像素驗證 PASS，與預編譯版結果一致。
   - GCC 16 的 libstdc++ 不再間接引入 `<iomanip>`，需要 `patches/dxmt/0001-util-include-iomanip-for-GCC-16.patch`。
-- **實際遊戲驗證**：測試程式只用到基本管線；geometry shader、stream output、MSAA、多執行緒 deferred context 等功能還沒驗證。
+- **實際遊戲驗證**：功能測試套件已涵蓋主要管線功能（見 §8），下一步是用真實遊戲驗證。
 - **Intel 支援是 experimental**，DXMT 預計 macOS 28 後移除 Intel 支援。
 - 修補檔的 `on_main_thread` 與 `macdrv_init_display_devices` 是 NULL（DXMT v0.80 沒有使用）。DXMT 升級後要重新比對 `macdrv_functions_t`。
 - 長時間執行、反覆建立／銷毀 swap chain 時的資源釋放還沒有壓力測試。
+
+## 8. D3D11 功能測試套件（2026-12-07）✅
+
+`tests/d3d11/features.c` + `tests/d3d11/run-features.sh` 會在離屏 render target 上執行 15 項子測試，讀回像素或 buffer，比對預期值。測試不開視窗，可以在背景跑。
+
+| 測試 | 驗證內容 | x86_64 | i386 |
+|---|---|---|---|
+| clear | ClearRenderTargetView | PASS | PASS |
+| texture | 2x2 貼圖、point 取樣、四象限顏色 | PASS | PASS |
+| depth | D24S8、LESS 深度測試（近物體擋住遠物體） | PASS | PASS |
+| blend | SRC_ALPHA／INV_SRC_ALPHA 混色、只寫 RGB 的 write mask | PASS | PASS |
+| msaa4x | 4x MSAA 加上 ResolveSubresource，斜邊出現部分覆蓋的像素 | PASS | PASS |
+| instancing | DrawInstanced 與 SV_InstanceID | PASS | PASS |
+| dynamic_cb | Map(WRITE_DISCARD) 兩次，驗證 buffer renaming | PASS | PASS |
+| render_to_texture | 先畫到 RT，再當 SRV 取樣 | PASS | PASS |
+| compute | cs_5_0、typed RWBuffer UAV，256 個執行緒 | PASS | PASS |
+| geometry_shader | GS 把點展開成三角形（Metal 沒有原生 GS，由 DXMT 模擬） | PASS | PASS |
+| tessellation | HS／DS，三角形 patch，細分係數 4 | PASS | PASS |
+| stream_output | VS 透過 SO 寫入 buffer（DXMT 模擬） | PASS | PASS |
+| deferred_context | Deferred context 錄製後由 ExecuteCommandList 執行 | PASS | PASS |
+| bc1_texture | BC1 壓縮貼圖 | PASS | PASS |
+| occlusion_query | 遮擋查詢樣本數（32×32 = 1024） | PASS | PASS |
+
+- 測試環境：runtime `11.0-dxmt`（DXMT v0.80 原始碼建置）、AMD Radeon Pro 5300M，FL 11_0。兩種架構都是 **15/15 PASS**。
+- 基準：`WSM_WINE_VERSION=11.0`（wined3d）無法建立 FL ≥ 11_0 的裝置，整套測試無法執行。
+- 第一次執行 GS 與 tessellation 各約 250 ms，這是 shader 轉譯（DXBC → AIR）的時間。第二次執行時已有快取，降到 6～13 ms。
+
+### 8.1 測試過程發現的限制
+
+- **DXMT：沒有綁定 render target 時，stream output 不會寫入**（v0.80 實測）。DXMT 只在「VS bytecode 搭配 `D3D11_SO_NO_RASTERIZED_STREAM`」的情況下模擬 SO。沒有綁定 RT 時，buffer 讀回全是 0；綁定 RT 後就正確（推測是 Metal render pass 需要附件，待確認）。遊戲繪製時通常會綁著 RT，實際影響待確認。測試目前會綁定 RT。
+- **Wine 的 HLSL 編譯器（vkd3d-shader）尚未實作 structured buffer 寫入**（`E5017: Structured buffers store is not implemented`）。這是**執行期編譯**的限制：遊戲出貨的是預先編譯好的 DXBC，不受影響。compute 測試改用 typed `RWBuffer<uint>`。
+- Wine 的 `d3d11.h` 沒有 `D3D11_COLOR_WRITE_ENABLE_RGB` 巨集，要改用 RED | GREEN | BLUE。
+- 子測試在執行期 HLSL 編譯失敗時會回報 SKIP，不算 FAIL，以區分「編譯工具限制」和「轉譯層錯誤」。

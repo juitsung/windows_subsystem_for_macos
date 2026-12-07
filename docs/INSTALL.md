@@ -126,6 +126,7 @@ WSM_WINE_VERSION=11.0-dxmt bin/wsm-wine 'C:\path\game.exe'
 
 ```bash
 tests/smoke-wine.sh                              # 煙霧測試（可拋棄的 wsm-smoketest prefix）
+tests/d3d11/run-features.sh                      # D3D11 功能測試 15 項（預設 11.0-dxmt；WSM_D3D11_ARCH=i386 測 32-bit）
 WSM_PREFIX=mygame bin/wsm-wine 'C:\path\game.exe'  # 執行 Windows 程式
 ```
 
@@ -139,6 +140,8 @@ WSM_PREFIX=mygame bin/wsm-wine 'C:\path\game.exe'  # 執行 Windows 程式
 已驗證項目（2026-12-07，Wine 11.0）：wineboot 無人值守完成、64-bit 與 32-bit（WoW64）cmd.exe、FreeType、GnuTLS 載入正常。D3D11 圖形能力的測試結果見 [GRAPHICS.md](GRAPHICS.md)。
 
 ### 3.3 VM Runtime：Windows 11（Phase 0 PoC）
+
+> **⏸ 2026-12-07 暫停**：TPM 問題繞過後，Windows 11（build 26300）安裝程式在複製檔案階段藍屏，錯誤碼 `KMODE_EXCEPTION_NOT_HANDLED (0x1E)`，接著不斷退回 UEFI 畫面。推測原因是 `-cpu host` 暴露了 HVF 無法完整虛擬化的 CPU 功能（待確認）。專案改為集中發展 Game Runtime（Wine + DXMT），測試用的 VM 已刪除。腳本保留，供日後恢復。
 
 ```bash
 scripts/vm-win11.sh create --iso ~/Downloads/<Windows 11 x64 ISO>   # 建立 VM
