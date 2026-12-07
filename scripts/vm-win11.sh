@@ -164,7 +164,7 @@ build_answer_iso() {
 # 系統碟實際佔用 < 1 GiB 視為尚未安裝（qcow2 thin provisioning）
 disk_is_blank() {
   local used
-  used="$(qemu-img info --output=json "${DISK}" 2>/dev/null | sed -n -E 's/.*"actual-size": ([0-9]+).*/\1/p' | head -n 1)"
+  used="$(qemu-img info -U --output=json "${DISK}" 2>/dev/null | sed -n -E 's/.*"actual-size": ([0-9]+).*/\1/p' | head -n 1)"
   [[ -n "${used}" ]] && (( used < 1073741824 ))
 }
 
@@ -285,7 +285,7 @@ cmd_start() {
 cmd_status() {
   [[ -d "${VM_DIR}" ]] || { echo "VM ${VM_NAME} 不存在"; return 0; }
   printf 'VM：%s\n目錄：%s\n' "${VM_NAME}" "${VM_DIR}"
-  [[ -f "${DISK}" ]] && printf '磁碟：%s\n' "$(qemu-img info --output=human "${DISK}" 2>/dev/null | grep -E '^(virtual size|disk size)' | tr '\n' ' ')"
+  [[ -f "${DISK}" ]] && printf '磁碟：%s\n' "$(qemu-img info -U --output=human "${DISK}" 2>/dev/null | grep -E '^(virtual size|disk size)' | tr '\n' ' ')"
   [[ -L "${ISO_LINK}" ]] && printf '安裝光碟：%s\n' "$(readlink "${ISO_LINK}")"
   if [[ -f "${PID_FILE}" ]] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
     printf '狀態：執行中（pid %s）\n' "$(cat "${PID_FILE}")"
