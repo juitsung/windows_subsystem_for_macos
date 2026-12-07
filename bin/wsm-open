@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# =============================================================================
+# SPDX-License-Identifier: GPL-2.0-or-later
+# wsm-open — 以 WSM 開啟 Windows 應用程式檔案（.exe / .msi），供 Finder 與終端機使用
+#
+# 用法：
+#   bin/wsm-open ~/Downloads/putty.exe [參數...]
+#   bin/wsm-open ~/Downloads/setup.msi
+#   WSM_PREFIX=line bin/wsm-open app.exe          # 指定 prefix（預設 apps）
+#
+# 行為：
+#   - 只接受存在的一般檔案，副檔名白名單：.exe .msi（大小寫不拘）
+#   - 預設使用共用的一般應用程式 prefix「apps」；第一次使用時自動執行
+#     scripts/setup-prefix.sh（繁中字型對應），完成後寫入標記檔，之後不再重做
+#   - .msi 以 msiexec /i 安裝；.exe 直接執行，工作目錄設為檔案所在目錄
+#     （許多 Windows 程式假設從自己的目錄啟動，會以相對路徑讀取設定或 DLL）
+#   - 輸出寫入 ~/.wsm/logs/wsm-open.log，供 Finder 啟動（看不到終端機）時除錯
+#
+# 由 WSM Launcher.app（scripts/install-launcher-app.sh 產生）在 Finder 雙擊時呼叫。
+# =============================================================================
+set -euo pipefail
+
+readonly ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly WSM_HOME="${WSM_HOME:-${HOME}/.wsm}"
+readonly PREFIX_NAME="${WSM_PREFIX:-apps}"
+readonly LOG_DIR="${WSM_HOME}/logs"
+readonly LOG="${LOG_DIR}/wsm-open.log"
+
+die() {
+  printf 'wsm-open: %s\n' "$*" >&2
+  # Finder 啟動時看不到 stderr；同時記到 log
+  mkdir -p "${LOG_DIR}" && printf '[%s] ERROR %s\n' "$(date '+%F %T')" "$*" >> "${LOG}"
+  exit 1
+}
+
+(( $# >= 1 )) || die "用法：wsm-open <檔案.exe|檔案.msi> [參數...]"
+target="$1"; shift
+[[ "${PREFIX_NAME}" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "WSM_PREFIX 不合法：${PREFIX_NAME}"
+[[ -f "${target}" ]] || die "找不到檔案：${target}"
+
+# 轉成絕對路徑（Wine 的 Z: 磁碟對應 Unix 根目錄）
+target="$(cd "$(dirname "${target}")" && pwd)/$(basename "${target}")"
+base="$(basename "${target}")"
+ext=""
+[[ "${base}" == *.* ]] && ext="$(printf '%s' "${base##*.}" | tr '[:upper:]' '[:lower:]')"
+case "${ext}" in
+  exe|msi) ;;
+  *) die "不支援的檔案類型：${base}（只接受 .exe、.msi）" ;;
+esac
+
+# Unix 路徑 → Windows 路徑（Z:\Users\...）；不經 winepath，避免多啟動一次 Wine
+win_path="Z:${target//\//\\}"
+
+mkdir -p "${LOG_DIR}"
+{
+  printf '\n[%s] open %s (prefix=%s, runtime=%s)\n' "$(date '+%F %T')" "${target}" "${PREFIX_NAME}" "${WSM_WINE_VERSION:-11.0}"
+} >> "${LOG}"
+
+# ---- 第一次使用：初始化 prefix 的中文字型對應 ---------------------------------
+# 以 mkdir 當作原子鎖：Finder 一次開多個檔案時，避免同時初始化同一個 prefix。
+# 鎖內記錄持有者 pid；持有者已不存在（異常結束）時視為過期鎖並清除。
+marker="${WSM_HOME}/prefixes/${PREFIX_NAME}/.wsm-setup-done"
+lock="${WSM_HOME}/prefixes/.${PREFIX_NAME}.setup.lock"
+if [[ ! -f "${marker}" ]]; then
+  mkdir -p "${WSM_HOME}/prefixes"
+  waited=0
+  until mkdir "${lock}" 2>/dev/null; do
+    holder="$(cat "${lock}/pid" 2>/dev/null || true)"
+    if [[ -n "${holder}" ]] && ! kill -0 "${holder}" 2>/dev/null; then
+      rm -f -- "${lock}/pid"; rmdir -- "${lock}" 2>/dev/null || true   # 過期鎖
+      continue
+    fi
+    (( waited >= 300 )) && die "等待 prefix 初始化逾時（鎖：${lock}）"
+    sleep 1; waited=$((waited + 1))
+  done
+  echo $$ > "${lock}/pid"
+  # 取得鎖後再檢查一次：可能是別的程序剛完成初始化
+  if [[ ! -f "${marker}" ]]; then
+    if ! "${ROOT}/scripts/setup-prefix.sh" "${PREFIX_NAME}" >> "${LOG}" 2>&1; then
+      rm -f -- "${lock}/pid"; rmdir -- "${lock}" 2>/dev/null || true
+      die "prefix 初始化失敗（見 ${LOG}）"
+    fi
+    date '+%F %T' > "${marker}"
+  fi
+  rm -f -- "${lock}/pid"; rmdir -- "${lock}" 2>/dev/null || true
+fi
+
+# ---- 執行 -------------------------------------------------------------------
+export WSM_PREFIX="${PREFIX_NAME}"
+cd "$(dirname "${target}")"
+if [[ "${ext}" == "msi" ]]; then
+  exec "${ROOT}/bin/wsm-wine" msiexec /i "${win_path}" "$@" >> "${LOG}" 2>&1
+else
+  exec "${ROOT}/bin/wsm-wine" "${win_path}" "$@" >> "${LOG}" 2>&1
+fi

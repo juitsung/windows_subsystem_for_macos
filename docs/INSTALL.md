@@ -139,6 +139,29 @@ WSM_PREFIX=mygame bin/wsm-wine 'C:\path\game.exe'  # 執行 Windows 程式
 
 已驗證項目（2026-12-07，Wine 11.0）：wineboot 無人值守完成、64-bit 與 32-bit（WoW64）cmd.exe、FreeType、GnuTLS 載入正常。D3D11 圖形能力的測試結果見 [GRAPHICS.md](GRAPHICS.md)。
 
+### 3.2.0 一般應用程式（非遊戲）
+
+```bash
+scripts/install-launcher-app.sh          # 安裝 ~/Applications/WSM Launcher.app（Finder 雙擊 .exe/.msi 用）
+bin/wsm-open ~/Downloads/putty.exe       # 終端機開啟（預設共用 prefix「apps」）
+bin/wsm-open ~/Downloads/setup.msi       # .msi 以 msiexec /i 安裝
+WSM_PREFIX=line bin/wsm-open app.exe     # 指定獨立 prefix
+scripts/setup-prefix.sh <prefix>         # 手動套用中文字型設定（wsm-open 第一次使用時會自動執行）
+tests/apps/run-fontcheck.sh <prefix>     # 檢查中文字型是否會顯示成方塊
+```
+
+- **Finder 雙擊 .exe**：macOS 預設把 .exe 交給解壓縮程式，例如 The Unarchiver 會顯示 "cannot be extracted"。執行 `install-launcher-app.sh` 後，在 Finder 選任一 .exe →「取得資訊」→「打開檔案的應用程式」選 **WSM Launcher** →「全部更改…」。
+  - WSM Launcher 是用 macOS 內建 `osacompile` 編譯的 AppleScript applet。Finder 開啟文件時傳的是 Apple Event，shell script 包成的 .app 收不到。路徑以 `quoted form` 傳給 shell，以防指令注入。
+  - 修改 Info.plist 後會重新做 ad-hoc 簽章，並向 LaunchServices 註冊。
+- `wsm-open` 只接受 `.exe`／`.msi`，工作目錄設為檔案所在目錄。從 Finder 啟動時看不到終端機，輸出會記錄在 `~/.wsm/logs/wsm-open.log`。
+- 第一次使用某個 prefix 時，會自動套用中文字型設定。初始化以 `mkdir` 鎖保護，Finder 一次開啟多個檔案也只會初始化一次。
+- **繁體中文字型**（`setup-prefix.sh`，2026-12-07 實測）：
+  - 未設定時，Microsoft JhengHei、PMingLiU 等字型會退回 Apple LiSung（舊式宋體）。Tahoma、Arial、MS Shell Dlg 2 則把中文**顯示成方塊**，對話框與按鈕都會受影響。
+  - 設定後，Replacements 把 18 個 Windows 中文字型名稱對應到 **PingFang TC**；SystemLink 讓 11 個西文字型缺字時改用 PingFang TC 補字。`fontcheck` 13/13 通過。
+  - 以字族名稱對應，不寫死路徑：PingFang.ttc 位於 macOS 動態下載的字型資產目錄，路徑含雜湊值，會隨系統更新改變。
+- 實測：PuTTY（x86_64）從 Finder（`open -a`）開啟可正常執行。LINE 安裝程式（LY Corporation 簽章）可以執行，結果待使用者確認。
+- 移除：`scripts/install-launcher-app.sh --uninstall`；prefix 為 `~/.wsm/prefixes/<名稱>`。
+
 ### 3.2.1 Windows 版 Steam
 
 ```bash
