@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: GPL-2.0-or-later
+  WSM：Windows 11 安裝用最小應答檔（由 scripts/vm-win11.sh 包成 answer.iso 掛載）
+
+  只做一件事：在 Windows PE 階段寫入 Microsoft 安裝程式支援的 LabConfig 登錄值，
+  略過 TPM 2.0 與 Secure Boot 檢查。其餘步驟（語言、版本、分割區、帳號）全部維持互動式。
+
+  原因：QEMU 11 + HVF（Intel Mac）下，OVMF 存取 TPM Physical Presence Interface
+  （0xFED45000，0x400 bytes，非頁對齊）時卡住，無法掛載 TPM 開機（見 docs/INSTALL.md）。
+-->
+<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
+  </settings>
+</unattend>

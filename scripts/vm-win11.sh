@@ -15,12 +15,14 @@
 #   WSM_VM_MEM_MIB  記憶體 MiB（預設 6144；4096..host 記憶體的 75%）
 #   WSM_VM_DISK_GIB 系統碟大小 GiB（預設 80；64..512，僅 create 使用）
 #   WSM_VM_DISPLAY  cocoa（預設，開視窗）或 none（無畫面）
+#   WSM_VM_TPM      off（預設）或 on；Intel + HVF 下 on 會卡在 OVMF（TPM PPI），見下方說明
 #
 # PoC 的裝置選擇（不需要額外驅動光碟即可安裝）：
 #   - 磁碟：q35 內建 AHCI（SATA）     → Windows 內建驅動；Phase 1 改 virtio-blk + virtio-win
 #   - 網路：e1000e + user-mode NAT    → Windows 內建驅動；不需要 root 或 vmnet entitlement
 #   - 顯示：std VGA + Cocoa 視窗      → Windows 基本顯示驅動（無 3D）
-#   - TPM ：swtpm（TPM 2.0, TIS）     → Windows 11 硬性需求
+#   - TPM ：預設不掛載（HVF 下 OVMF 卡在 TPM PPI）；以 LabConfig 略過 Win11 檢查。
+#           WSM_VM_TPM=on 時使用 swtpm（TPM 2.0, TIS）
 #   - 韌體：OVMF（UEFI，未啟用 Secure Boot；Win11 只要求 UEFI + TPM 2.0，待實測確認）
 #
 # 本腳本不使用 sudo；所有檔案位於 ${WSM_HOME}/vms/<名稱>/。
@@ -34,10 +36,15 @@ readonly VM_CPUS="${WSM_VM_CPUS:-4}"
 readonly VM_MEM_MIB="${WSM_VM_MEM_MIB:-6144}"
 readonly VM_DISK_GIB="${WSM_VM_DISK_GIB:-80}"
 readonly VM_DISPLAY="${WSM_VM_DISPLAY:-cocoa}"
+# TPM 預設關閉：QEMU 11 + HVF（x86）下 OVMF 存取 TPM PPI（0xFED45000，0x400 bytes，
+# 非頁對齊）會卡住，無法開機。關閉時以 answer.iso 的 LabConfig 略過 Win11 TPM 檢查。
+readonly VM_TPM="${WSM_VM_TPM:-off}"
+readonly PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly VM_DIR="${WSM_HOME}/vms/${VM_NAME}"
 readonly DISK="${VM_DIR}/disk.qcow2"
 readonly VARS="${VM_DIR}/OVMF_VARS.fd"
-readonly ISO_LINK="${VM_DIR}/install.iso"     # 指向使用者 ISO 的符號連結（不複製 9 GB 檔案）
+readonly ISO_LINK="${VM_DIR}/install.iso"
+readonly ANSWER_ISO="${VM_DIR}/answer.iso"                # LabConfig 應答光碟（WSM_VM_TPM=off 時使用）     # 指向使用者 ISO 的符號連結（不複製 9 GB 檔案）
 readonly TPM_DIR="${VM_DIR}/tpm"
 readonly TPM_SOCK="${TPM_DIR}/swtpm.sock"
 readonly MONITOR_SOCK="${VM_DIR}/monitor.sock"
@@ -51,6 +58,7 @@ die()  { printf '\033[1;31m[FAIL]\033[0m %s\n' "$*" >&2; exit 1; }
 
 validate_config() {
   [[ "${VM_NAME}" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "WSM_VM_NAME 不合法：${VM_NAME}"
+  [[ "${VM_TPM}" == "on" || "${VM_TPM}" == "off" ]] || die "WSM_VM_TPM 必須是 on 或 off"
   [[ "${VM_CPUS}" =~ ^[0-9]+$ && "${VM_MEM_MIB}" =~ ^[0-9]+$ && "${VM_DISK_GIB}" =~ ^[0-9]+$ ]] \
     || die "CPU／記憶體／磁碟設定必須是正整數"
 
@@ -135,6 +143,23 @@ cleanup() {
   rm -f -- "${TPM_SOCK}" "${MONITOR_SOCK}" "${PID_FILE}"
 }
 
+# ---- 應答光碟 ---------------------------------------------------------------
+# 以 vm/autounattend-bypass.xml 產生 answer.iso（ISO9660 + Joliet）；
+# Windows 安裝程式會在所有可移除媒體根目錄搜尋 autounattend.xml。
+build_answer_iso() {
+  local src="${PROJECT_ROOT}/vm/autounattend-bypass.xml"
+  [[ -f "${src}" ]] || die "找不到 ${src}"
+  # 來源未變更就沿用既有 ISO
+  [[ -f "${ANSWER_ISO}" && "${ANSWER_ISO}" -nt "${src}" ]] && return 0
+  local stage
+  stage="$(mktemp -d -t wsm-answer)"
+  cp -- "${src}" "${stage}/autounattend.xml"
+  rm -f -- "${ANSWER_ISO}"
+  hdiutil makehybrid -quiet -iso -joliet -default-volume-name WSM_ANSWER -o "${ANSWER_ISO}" "${stage}" \
+    || { rm -rf -- "${stage}"; die "建立應答光碟失敗"; }
+  rm -rf -- "${stage}"
+}
+
 # ---- 首次安裝輔助 -----------------------------------------------------------
 # 系統碟實際佔用 < 1 GiB 視為尚未安裝（qcow2 thin provisioning）
 disk_is_blank() {
@@ -171,7 +196,16 @@ cmd_start() {
   fw="$(firmware_dir)"
 
   trap cleanup EXIT INT TERM
-  start_swtpm
+  local tpm_args=()
+  if [[ "${VM_TPM}" == "on" ]]; then
+    warn "WSM_VM_TPM=on：在 Intel + HVF 下 OVMF 可能卡在 TPM PPI（黑畫面、無磁碟讀取）"
+    start_swtpm
+    tpm_args=(
+      -chardev "socket,id=chrtpm,path=${TPM_SOCK}"
+      -tpmdev emulator,id=tpm0,chardev=chrtpm
+      -device tpm-tis,tpmdev=tpm0
+    )
+  fi
 
   # 顯示模式：cocoa（預設，視窗）或 none（無畫面，供自動化驗證／headless）
   local display_args
@@ -192,10 +226,8 @@ cmd_start() {
     # UEFI：唯讀 code + 每台 VM 獨立的可寫 vars
     -drive "if=pflash,format=raw,readonly=on,file=${fw}/edk2-x86_64-code.fd"
     -drive "if=pflash,format=raw,file=${VARS}"
-    # TPM 2.0
-    -chardev "socket,id=chrtpm,path=${TPM_SOCK}"
-    -tpmdev emulator,id=tpm0,chardev=chrtpm
-    -device tpm-tis,tpmdev=tpm0
+    # TPM 2.0（WSM_VM_TPM=on 時才有）
+    ${tpm_args[@]+"${tpm_args[@]}"}
     # 系統碟：q35 內建 AHCI（ide.0）
     -drive "id=disk0,if=none,format=qcow2,file=${DISK},discard=unmap,cache=writeback"
     -device ide-hd,drive=disk0,bus=ide.0,bootindex=1
@@ -222,6 +254,15 @@ cmd_start() {
       -device ide-cd,drive=cd0,bus=ide.1,bootindex=0
     )
     log "已掛載安裝光碟"
+    # 無 TPM 時附掛應答光碟，讓 Windows 安裝程式略過 TPM／Secure Boot 檢查
+    if [[ "${VM_TPM}" == "off" ]]; then
+      build_answer_iso
+      args+=(
+        -drive "id=cd1,if=none,media=cdrom,readonly=on,file=${ANSWER_ISO}"
+        -device ide-cd,drive=cd1,bus=ide.2
+      )
+      log "已掛載應答光碟（LabConfig：BypassTPMCheck、BypassSecureBootCheck）"
+    fi
   fi
 
   log "啟動 QEMU（${VM_CPUS} vCPU、${VM_MEM_MIB} MiB、HVF）；關閉視窗即停止 VM"

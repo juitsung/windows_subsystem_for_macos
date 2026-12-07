@@ -33,3 +33,10 @@ brew "sdl2-compat" # 遊戲手把（joystick / gamepad）；Zlib
 brew "molten-vk"      # Vulkan 實作（Metal 後端）；Apache-2.0
 brew "vulkan-loader"  # libvulkan；Apache-2.0
 brew "vulkan-headers" # Apache-2.0
+
+# =============================================================================
+# DXMT（D3D11/D3D10 → Metal）原始碼建置，見 scripts/build-dxmt.sh
+# 另需 Xcode Metal Toolchain：xcodebuild -downloadComponent MetalToolchain
+# =============================================================================
+brew "llvm@15"     # DXMT 的 DXBC → Metal AIR 編譯器要求 LLVM 15（headers + 靜態庫）；Apache-2.0 WITH LLVM-exception
+brew "mingw-w64"   # Windows C++ 交叉編譯（DXMT 為 C++20 專案，需 libstdc++）；GPL/LGPL/ZPL（僅建置時使用）

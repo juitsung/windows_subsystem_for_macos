@@ -139,13 +139,17 @@ WSM_VM_CPUS=6 WSM_VM_MEM_MIB=8192 scripts/vm-win11.sh start        # 調整資�
 |---|---|---|
 | 加速 | `-machine q35,accel=hvf -cpu host` | Intel 上原生 x86 虛擬化 |
 | 韌體 | OVMF `edk2-x86_64-code.fd` 加上每台 VM 獨立的 `OVMF_VARS.fd` | Win11 需要 UEFI；未啟用 Secure Boot（待實測安裝是否通過） |
-| TPM | swtpm TPM 2.0（`tpm-tis`），狀態存在 `tpm/`（權限 700） | Win11 硬性需求 |
+| TPM | **預設不掛載**（`WSM_VM_TPM=off`）；改用應答光碟的 LabConfig 略過 TPM／Secure Boot 檢查 | QEMU 11 + HVF（Intel）下 OVMF 存取 TPM PPI 會卡住，見下方說明 |
 | 磁碟 | qcow2（thin）、q35 內建 AHCI | Windows 內建驅動，不需要 virtio-win |
 | 網路 | e1000e 加上 user-mode NAT | 不需要 root，也不需要 vmnet entitlement |
 | 顯示 | std VGA 加上 Cocoa 視窗 | 基本顯示，**沒有 3D 加速** |
 
 - 安裝光碟以符號連結 `~/.wsm/vms/<名稱>/install.iso` 指向使用者的 ISO（不複製）。安裝完成後刪除這個連結，就不會再掛載光碟。
-- 第一次開機時若出現 "Press any key to boot from CD or DVD"，需在 5 秒內於 VM 視窗按任意鍵。
+- 第一次安裝（磁碟還是空的）時，腳本會經 QEMU monitor 在開機後第 2～15 秒自動送出 Enter，通過 "Press any key to boot from CD or DVD" 提示。
+- **TPM 已知問題（2026-12-07 實測）**：掛載 `tpm-tis` 或 `tpm-crb` 時，OVMF 在 BDS 階段印出 `[TPM2PP] mPpi=FED45000` 後停止（黑畫面、光碟讀取量為 0、RIP 固定）。TPM Physical Presence Interface 區域只有 0x400 bytes，不是頁對齊，HVF 無法對應成 RAM，推測是 HVF 的 x86 指令模擬沒有處理好這次存取（待確認）。QEMU 11 已沒有關閉 PPI 的屬性。
+  - 對策：預設不掛 TPM，另外掛載 `answer.iso`（由 `vm/autounattend-bypass.xml` 產生），在 Windows PE 階段寫入 `HKLM\SYSTEM\Setup\LabConfig` 的 `BypassTPMCheck`、`BypassSecureBootCheck`。其餘安裝步驟仍是互動式。
+  - 影響：沒有 TPM 的 Windows 不能使用 BitLocker 與 Windows Hello；遊戲和一般程式不受影響。
+  - `WSM_VM_TPM=on` 可以強制掛載 swtpm（供日後 QEMU 修正後驗證）。
 
 ## 4. 復原（Rollback）
 
