@@ -32,20 +32,21 @@
 
 | 路線 | 原理 | Intel Mac | 授權 | 評估 |
 |---|---|---|---|---|
-| **DXVK-macOS**（社群 fork） | D3D10/11 → Vulkan，針對 MoltenVK 修改（不需 geometry shader） | ✅ 可用（待確認維護狀態） | zlib | **建議下一步評估**。使用 geometry shader 的遊戲仍會出現繪製錯誤 |
+| DXVK-macOS（社群 fork） | D3D10/11 → Vulkan，針對 MoltenVK 修改 | ⚠️ 未驗證；需要自訂 MoltenVK | zlib | 已棄用或封存，見 §6 |
+| **DXMT** | D3D11/10 → Metal 直接轉譯 | ⚠️ experimental，明列支援 AMD 5000 系列 | LGPL-2.1 | **建議下一步評估**，見 §6 |
 | 上游 DXVK 2.x | D3D9–11 → Vulkan | ❌ 需要 Vulkan 1.3 加上 geometry shader、transform feedback | zlib | 不可行 |
 | D3DMetal（Apple GPTK） | D3D11/12 → Metal | ❌ 僅支援 Apple Silicon | Apple 專有授權，散布受限 | 與 GPL 專案不相容 |
 | KosmicKrisp（LunarG，Mesa Vulkan on Metal） | Vulkan 1.3 conformant | ❌ 以 Apple Silicon 為目標（待確認） | MIT | Apple Silicon 階段再評估 |
 | VM runtime（QEMU） | 完整 Windows | ❌ macOS 沒有 GPU passthrough，也沒有 Windows 3D 驅動 | — | 不適用於遊戲 |
 | D3D12（vkd3d-proton） | D3D12 → Vulkan | ❌ 需求遠高於 MoltenVK 的能力 | LGPL | 不可行 |
 
-**DXVK-macOS 的建置成本**：DXVK 是 C++ 專案，需要 Windows 目標的 C++ 標準函式庫。只用 LLVM clang 搭配 Wine 的 CRT 可能不夠，很可能需要 mingw-w64（在 Tier 3 平台要原始碼編譯數小時，待確認）。
+**DXVK-macOS 的建置成本**：DXVK 是 C++ 專案，需要 Windows 目標的 C++ 標準函式庫。只用 LLVM clang 搭配 Wine 的 CRT 可能不夠，需要 mingw-w64（已確認 Homebrew 仍提供 bottle，不需要原始碼編譯，見 §6.2）。
 
 ## 5. 策略建議
 
 1. **短期（Intel）**：
    - D3D9 及更早的遊戲走 wined3d（下一步用 D3D9 測試程式驗證）。
-   - D3D10/11 遊戲評估 DXVK-macOS。
+   - D3D10/11 遊戲改為評估 **DXMT**（見 §6；DXVK-macOS 已棄用或封存，且以 Apple Silicon 為主）。
 2. **中長期**：Intel 平台在 macOS 27 後不再受支援，而能完整跑 D3D11/12 的方案（D3DMetal、KosmicKrisp）都以 Apple Silicon 為目標。**遊戲這個目標的主戰場應該放在 Apple Silicon**，Intel 只能做到有限支援。
 
 ## 6. D3D10/11 轉譯層評估：DXVK-macOS 與 DXMT（2026-12-07）
