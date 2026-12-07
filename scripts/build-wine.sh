@@ -169,6 +169,11 @@ configure_wine() {
     --with-mingw                 # 必須產出 PE 模組（由 x86_64_CC / i386_CC 指定 clang）
     --with-coreaudio             # 音效
     --with-vulkan                # winevulkan → MoltenVK
+    # 強制直接載入 libMoltenVK.dylib：若 configure 先找到 Khronos loader（libvulkan），
+    # Wine 不會設定 VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR，
+    # loader 會略過 MoltenVK 這類 portability driver，導致 VK_ERROR_INCOMPATIBLE_DRIVER。
+    # 將快取變數設為空字串，configure 便會退回偵測 -lMoltenVK。
+    ac_cv_lib_soname_vulkan=
     --with-freetype
     --with-gnutls
     --with-sdl                   # 手把
@@ -195,6 +200,11 @@ configure_wine() {
   [[ "${pe_archs}" == *i386* && "${pe_archs}" == *x86_64* ]] \
     || die "PE 交叉編譯未完整啟用（PE_ARCHS='${pe_archs}'）"
   ok "configure 完成（PE_ARCHS=${pe_archs}）"
+
+  # 驗證：Vulkan 必須直連 MoltenVK（見 args 中 ac_cv_lib_soname_vulkan 的說明）
+  grep -q '^#define SONAME_LIBVULKAN "libMoltenVK.dylib"' "${OBJ_DIR}/include/config.h" \
+    || die "Vulkan 未直連 MoltenVK（檢查 include/config.h 的 SONAME_LIBVULKAN）"
+  ok "Vulkan 直連 libMoltenVK.dylib"
 
   # 列出 configure 對缺少功能的警告，方便判斷相容性影響
   grep -E '^configure: (WARNING|OpenCL|.*won.t be supported)' "${OBJ_DIR}/configure.log" >&2 || true

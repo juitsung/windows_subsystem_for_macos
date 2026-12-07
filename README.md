@@ -11,7 +11,7 @@
 
 | Runtime | 技術 | 適用 |
 |---|---|---|
-| Game Runtime | Wine + DXVK + MoltenVK（D3D → Vulkan → Metal） | DirectX 9–11 遊戲，GPU 加速 |
+| Game Runtime | Wine（wined3d）+ MoltenVK（Vulkan → Metal）；D3D10/11 規劃評估 DXVK-macOS | 目前 Intel Mac 上 D3D11 最高 FL 9_3，見 [docs/GRAPHICS.md](docs/GRAPHICS.md) |
 | VM Runtime | QEMU + HVF + swtpm + OVMF（完整 Windows 11） | 相容性要求高的一般應用程式、啟動器 |
 
 > macOS 不支援 GPU passthrough，VM 內的 Windows 沒有 3D 加速驅動，所以遊戲走 Game Runtime。
@@ -24,6 +24,7 @@ scripts/install-deps.sh          # 安裝並驗證 Host 依賴
 scripts/install-deps.sh --check  # 只驗證
 scripts/build-wine.sh            # 從原始碼編譯 Game Runtime（Wine 11.0）
 tests/smoke-wine.sh              # 煙霧測試
+tests/d3d11/run.sh               # D3D11 圖形能力測試（會開視窗）
 WSM_PREFIX=mygame bin/wsm-wine 'C:\path\game.exe'
 ```
 

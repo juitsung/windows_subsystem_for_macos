@@ -30,7 +30,7 @@
 | `gnutls` | TLS（schannel），遊戲啟動器連線 | LGPL-2.1-or-later | 由 Wine 動態載入 |
 | `sdl2-compat` | 遊戲手把 | Zlib | 由 Wine 動態載入 |
 | `molten-vk` | Vulkan → Metal | Apache-2.0 | 本專案採 GPL-2.0-or-later，可依 GPLv3 條款與 Apache-2.0 相容；仍以獨立 runtime 元件散布 |
-| `vulkan-loader`、`vulkan-headers` | Vulkan loader | Apache-2.0 | 同上 |
+| `vulkan-loader`、`vulkan-headers` | Vulkan loader（Wine **不使用**，Wine 直接載入 MoltenVK；保留給診斷工具） | Apache-2.0 | 同上 |
 
 ### 2.2 自行從原始碼編譯（不經 Homebrew）
 
@@ -88,6 +88,7 @@ WSM_BUILD_TIMEOUT=21600 scripts/build-wine.sh   # 加大編譯逾時（秒，預
 可用 `WSM_HOME` 改變根目錄（路徑不可含空白）。建置策略：
 - 新 WoW64（`--enable-archs=i386,x86_64`）：32-bit Windows 程式不需要 32-bit macOS 程序。
 - PE 模組使用 Homebrew LLVM clang（`x86_64_CC`/`i386_CC`）加上 lld 交叉編譯；Unix 端使用 Apple clang。
+- Vulkan 以 `ac_cv_lib_soname_vulkan=` 強制直接載入 `libMoltenVK.dylib`（不經 Khronos loader），原因見 GRAPHICS.md §2。
 - 原始碼以腳本內鎖定的 SHA-256 驗證；目前是首次下載時記錄的值（TOFU），尚未以 GPG 簽章交叉驗證（待確認）。
 
 ### 3.2 啟動與驗證 Game Runtime
@@ -102,8 +103,30 @@ WSM_PREFIX=mygame bin/wsm-wine 'C:\path\game.exe'  # 執行 Windows 程式
 - SIP 會在啟動受保護系統程式（`/usr/bin/env`、`/usr/bin/perl` 等）時清除 `DYLD_*` 變數，因此不可透過這些工具轉手啟動 Wine（測試腳本的逾時也因此以 bash 實作）。
 - 預設停用 Mono／Gecko 安裝提示（`WINEDLLOVERRIDES=mscoree,mshtml=`），否則首次建立 prefix 會跳出 GUI 對話框而卡住。
 - `WSM_PREFIX` 以白名單 `[A-Za-z0-9_-]{1,32}` 驗證，每個遊戲使用獨立 prefix（`~/.wsm/prefixes/<名稱>`）。
+- 需要額外的函式庫目錄時，請用 `WSM_LIBRARY_PATH`（冒號分隔的絕對路徑），**不要**直接設定 `DYLD_*`：啟動器透過 `/usr/bin/env` 啟動，SIP 會先清除這些變數。
 
-已驗證項目（2026-12-07，Wine 11.0）：wineboot 無人值守完成、64-bit 與 32-bit（WoW64）cmd.exe、FreeType、GnuTLS 載入正常。Vulkan 目前只確認 loader 沒有錯誤，**尚未以實際的 Vulkan／D3D 程式驗證 MoltenVK 繪圖**（待確認）。
+已驗證項目（2026-12-07，Wine 11.0）：wineboot 無人值守完成、64-bit 與 32-bit（WoW64）cmd.exe、FreeType、GnuTLS 載入正常。D3D11 圖形能力的測試結果見 [GRAPHICS.md](GRAPHICS.md)。
+
+### 3.3 VM Runtime：Windows 11（Phase 0 PoC）
+
+```bash
+scripts/vm-win11.sh create --iso ~/Downloads/<Windows 11 x64 ISO>   # 建立 VM
+scripts/vm-win11.sh start                                         # 啟動（前景執行）
+scripts/vm-win11.sh status
+WSM_VM_CPUS=6 WSM_VM_MEM_MIB=8192 scripts/vm-win11.sh start        # 調整資源
+```
+
+| 項目 | PoC 設定 | 理由 |
+|---|---|---|
+| 加速 | `-machine q35,accel=hvf -cpu host` | Intel 上原生 x86 虛擬化 |
+| 韌體 | OVMF `edk2-x86_64-code.fd` 加上每台 VM 獨立的 `OVMF_VARS.fd` | Win11 需要 UEFI；未啟用 Secure Boot（待實測安裝是否通過） |
+| TPM | swtpm TPM 2.0（`tpm-tis`），狀態存在 `tpm/`（權限 700） | Win11 硬性需求 |
+| 磁碟 | qcow2（thin）、q35 內建 AHCI | Windows 內建驅動，不需要 virtio-win |
+| 網路 | e1000e 加上 user-mode NAT | 不需要 root，也不需要 vmnet entitlement |
+| 顯示 | std VGA 加上 Cocoa 視窗 | 基本顯示，**沒有 3D 加速** |
+
+- 安裝光碟以符號連結 `~/.wsm/vms/<名稱>/install.iso` 指向使用者的 ISO（不複製）。安裝完成後刪除這個連結，就不會再掛載光碟。
+- 第一次開機時若出現 "Press any key to boot from CD or DVD"，需在 5 秒內於 VM 視窗按任意鍵。
 
 ## 4. 復原（Rollback）
 
@@ -114,6 +137,7 @@ WSM_PREFIX=mygame bin/wsm-wine 'C:\path\game.exe'  # 執行 Windows 程式
 | 移除 QEMU | `brew uninstall qemu` | 已建立的 VM 映像檔不受影響，但將無法啟動 |
 | 移除 Wine runtime | `rm -rf ~/.wsm/runtimes/wine-11.0 ~/.wsm/build/wine-11.0 ~/.wsm/build/wine-11.0-obj` | 只影響 WSM；runtime 約 1.1 GB、建置目錄約 2.7 GB |
 | 只釋放建置空間 | `rm -rf ~/.wsm/build/wine-11.0-obj` | 保留已安裝 runtime；之後重新建置需完整重編 |
+| 刪除 VM | `rm -rf ~/.wsm/vms/<名稱>` | ⚠️ 會刪除 VM 系統碟、UEFI 變數與 TPM 狀態（BitLocker 金鑰會一併遺失）；原始 ISO 不受影響 |
 | 移除遊戲 prefix | `rm -rf ~/.wsm/prefixes/<名稱>` | ⚠️ 會刪除該 prefix 內安裝的遊戲與存檔 |
 | 移除遊戲工具鏈 | `brew uninstall molten-vk vulkan-loader vulkan-headers lld` | 若其他專案也使用 llvm/bison/freetype/gnutls，請勿移除 |
 

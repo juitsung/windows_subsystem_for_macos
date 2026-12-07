@@ -49,8 +49,18 @@ else
 fi
 [[ -d "${brew_prefix}/lib" ]] || die "找不到 Homebrew 函式庫目錄 ${brew_prefix}/lib"
 
-# 保留使用者原本的設定，再把 Homebrew 與系統路徑接在後面
-export DYLD_FALLBACK_LIBRARY_PATH="${DYLD_FALLBACK_LIBRARY_PATH:+${DYLD_FALLBACK_LIBRARY_PATH}:}${brew_prefix}/lib:/usr/lib"
+# 注意：呼叫端設定的 DYLD_* 變數到不了這裡——本腳本經 /usr/bin/env（SIP 保護）啟動，
+# DYLD_* 已被清除。因此額外的函式庫目錄改由 WSM_LIBRARY_PATH（冒號分隔）傳入。
+extra_lib_path=""
+if [[ -n "${WSM_LIBRARY_PATH:-}" ]]; then
+  IFS=':' read -r -a _dirs <<< "${WSM_LIBRARY_PATH}"
+  for _d in "${_dirs[@]}"; do
+    # 只接受存在的絕對路徑目錄
+    [[ "${_d}" == /* && -d "${_d}" ]] || die "WSM_LIBRARY_PATH 含無效目錄：${_d}"
+    extra_lib_path="${extra_lib_path}${_d}:"
+  done
+fi
+export DYLD_FALLBACK_LIBRARY_PATH="${extra_lib_path}${brew_prefix}/lib:/usr/lib"
 
 # ---- Wine 環境 --------------------------------------------------------------
 export WINEPREFIX="${WSM_HOME}/prefixes/${PREFIX_NAME}"
