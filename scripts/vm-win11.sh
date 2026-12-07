@@ -135,6 +135,30 @@ cleanup() {
   rm -f -- "${TPM_SOCK}" "${MONITOR_SOCK}" "${PID_FILE}"
 }
 
+# ---- 首次安裝輔助 -----------------------------------------------------------
+# 系統碟實際佔用 < 1 GiB 視為尚未安裝（qcow2 thin provisioning）
+disk_is_blank() {
+  local used
+  used="$(qemu-img info --output=json "${DISK}" 2>/dev/null | sed -n -E 's/.*"actual-size": ([0-9]+).*/\1/p' | head -n 1)"
+  [[ -n "${used}" ]] && (( used < 1073741824 ))
+}
+
+# 經 QEMU monitor 在開機後第 2～15 秒間每 0.5 秒送出 Enter。
+# 時間窗刻意很短：Windows 安裝程式的第一個畫面（語言選擇）約在 30 秒後才出現，
+# 不會被誤觸。
+auto_press_boot_key() {
+  local qemu_pid="$1" i
+  sleep 2
+  for (( i = 0; i < 26; i++ )); do
+    kill -0 "${qemu_pid}" 2>/dev/null || return 0
+    if [[ -S "${MONITOR_SOCK}" ]]; then
+      printf 'sendkey ret\n' | nc -U -w 1 "${MONITOR_SOCK}" >/dev/null 2>&1 || true
+    fi
+    sleep 0.5
+  done
+  log "已自動通過開機光碟的按鍵提示"
+}
+
 # ---- start ------------------------------------------------------------------
 cmd_start() {
   [[ -f "${DISK}" && -f "${VARS}" ]] || die "VM 不存在，請先執行 create"
@@ -197,12 +221,21 @@ cmd_start() {
       -drive "id=cd0,if=none,media=cdrom,readonly=on,file=${ISO_LINK}"
       -device ide-cd,drive=cd0,bus=ide.1,bootindex=0
     )
-    log "已掛載安裝光碟；開機時視窗若出現 \"Press any key to boot from CD or DVD\"，請在 5 秒內按任意鍵"
+    log "已掛載安裝光碟"
   fi
 
   log "啟動 QEMU（${VM_CPUS} vCPU、${VM_MEM_MIB} MiB、HVF）；關閉視窗即停止 VM"
   local rc=0
-  qemu-system-x86_64 "${args[@]}" || rc=$?
+  qemu-system-x86_64 "${args[@]}" &
+  local qemu_pid=$!
+
+  # 首次安裝（光碟已掛載且系統碟幾乎為空）時，自動通過 Windows 開機光碟的
+  # "Press any key to boot from CD or DVD"（僅等待約 5 秒）提示。
+  if [[ -e "${ISO_LINK}" ]] && disk_is_blank; then
+    auto_press_boot_key "${qemu_pid}" &
+  fi
+
+  wait "${qemu_pid}" || rc=$?
   (( rc == 0 )) && ok "VM 已停止" || warn "QEMU 結束碼 ${rc}"
   return "${rc}"
 }
