@@ -150,6 +150,8 @@ bin/wsm-steam --stop            # 結束 steam prefix 內所有 Wine 程序
 
 - 預設 prefix 為 `steam`，runtime 為 `11.0-dxmt`（D3D11 遊戲需要 DXMT）。可用 `WSM_STEAM_PREFIX`、`WSM_WINE_VERSION` 覆寫。
 - **一定要加 `-no-cef-sandbox`**（`bin/wsm-steam` 會自動加上）：沒加時，steamwebhelper 不會啟動 renderer 程序，也不會有錯誤訊息，畫面上什麼都不出現。加上後介面正常建立。推測是 Chromium 沙箱需要的 Windows 安全機制在 Wine 中不完整（待確認）。
+- **預設加 `-cef-disable-gpu`**（Steam 介面改用軟體繪製）：CEF 經 ANGLE 使用 D3D11，而 DXMT 無法替 CEF 的視窗建立 swap chain（`SwapChain11::reset ... 0x80004005` → `EGL_BAD_ALLOC`），結果整個視窗全黑。這只影響 Steam 介面，遊戲仍走 DXMT。設定 `WSM_STEAM_CEF_GPU=1` 可以恢復 GPU 繪製。
+  - 待調查：DXMT 在什麼情況下會建立 swap chain 失敗（推測與 CEF 的子視窗或 flip-model swap chain 有關）。遊戲如果也用類似的視窗結構，可能遇到同樣的問題。
 - SteamSetup.exe 由 Valve 隨時更新，無法鎖定 SHA-256。腳本改為檢查 PE 內嵌的 Authenticode 憑證鏈是否包含 `O=Valve Corp.`。這只是身分檢查，**沒有驗證簽章雜湊**（待確認）。
 - 帳號登入由使用者在 Steam 視窗自行操作，腳本不經手任何帳號密碼。
 - 實測（2026-12-07）：Steam client build 1794536281，自我更新完成。`steamui_html.txt` 顯示主視窗已建立（`BrowserReady`）。登入與遊戲下載待使用者驗證。

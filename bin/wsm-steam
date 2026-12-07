@@ -8,13 +8,20 @@
 #   bin/wsm-steam -applaunch <AppID>  # 其餘參數原樣傳給 steam.exe
 #   bin/wsm-steam --stop              # 結束這個 prefix 內所有 Wine 程序
 #
-# 環境變數：WSM_STEAM_PREFIX（預設 steam）、WSM_WINE_VERSION（預設 11.0-dxmt）
+# 環境變數：WSM_STEAM_PREFIX（預設 steam）、WSM_WINE_VERSION（預設 11.0-dxmt）、
+#           WSM_STEAM_CEF_GPU（1 = Steam 介面使用 GPU 繪製；預設 0）
 #
 # 為何固定加 -no-cef-sandbox（2026-12-07 實測，Wine 11.0 + Steam build 1794536281）：
 #   Steam 介面是 CEF（Chromium）。預設模式下 steamwebhelper 從未啟動 renderer 子程序，
 #   沒有錯誤訊息、視窗也不出現；推測是 Chromium 沙箱依賴的 Windows 安全機制
 #   （restricted token / job object）在 Wine 中不完整（待確認）。關閉沙箱後 UI 正常建立。
 #   代價：網頁內容少一層隔離；Wine 本身也不提供 Windows 等級的程序隔離。
+#
+# 為何預設加 -cef-disable-gpu（2026-12-07 實測，視窗全黑）：
+#   CEF 經 ANGLE 使用 D3D11；在 11.0-dxmt runtime 中，DXMT 無法替 CEF 的視窗建立
+#   swap chain（ANGLE: "SwapChain11::reset ... HRESULT 0x80004005" → EGL_BAD_ALLOC），
+#   Steam 視窗全黑。改用軟體繪製後正常。只影響 Steam 介面，遊戲仍走 DXMT。
+#   WSM_STEAM_CEF_GPU=1 可恢復 GPU 繪製（供日後 DXMT 修正後驗證）。
 # =============================================================================
 set -euo pipefail
 
@@ -40,4 +47,6 @@ fi
 
 export WSM_PREFIX="${PREFIX_NAME}" WSM_WINE_VERSION="${WINE_VERSION}"
 export WINEDEBUG="${WINEDEBUG:--all}"
-exec "${ROOT}/bin/wsm-wine" 'C:\Program Files (x86)\Steam\steam.exe' -no-cef-sandbox "$@"
+steam_args=(-no-cef-sandbox)
+[[ "${WSM_STEAM_CEF_GPU:-0}" == "1" ]] || steam_args+=(-cef-disable-gpu)
+exec "${ROOT}/bin/wsm-wine" 'C:\Program Files (x86)\Steam\steam.exe' "${steam_args[@]}" "$@"
